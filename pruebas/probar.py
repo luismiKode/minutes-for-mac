@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Las pruebas de Minutes for Mac sin Kode, sin sonido y sin permisos: la app de verdad (su línea de comandos) contra un Kode de
+mentira que lleva los mx.c y cose.c de verdad (kode_host.c), en un pseudoterminal. Unos 45 s. Necesita numpy y scipy.
+
+  probar.py [caso...]     sin nada, todos. Compila lo que haga falta en ../build/pruebas
+"""
+import os, re, subprocess, sys, termios, threading, time, tty, wave
+import numpy as np
+import warnings; warnings.filterwarnings("ignore", message=".*encountered in matmul")      # Accelerate avisa en vano
+from scipy import signal
+
+AQUI = os.path.dirname(os.path.abspath(__file__))
+MAC = os.path.dirname(AQUI)
+MAIN = os.path.join(MAC, "kode")          # copia de los fuentes de Minutes que hablan con el Mac
+B = os.path.join(MAC, "build", "pruebas")
+os.makedirs(os.path.join(B, "v001"), exist_ok=True)
+os.chdir(B)
+
+def sh(*a): subprocess.run(a, check=True)
+
+def compilar():
+    if not os.path.exists("v001/main.swift"):
+        for f in os.listdir(MAIN + "/v001"):          # lo último de Minutes 0.0.1: su mx.c y su ayudante
+            open("v001/" + f, "wb").write(open(MAIN + "/v001/" + f, "rb").read())
+    cc = ["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-DMX_SOLO_HOST", "-I" + AQUI]
+    c = [AQUI + "/kode_host.c", AQUI + "/mx_prueba.c"]
+    sh(*cc, "-I" + MAIN, *c, MAIN + "/cose.c", MAIN + "/cinta.c", "-lutil", "-o", "kode2")
+    sh(*cc, "-DVIEJO", "-Iv001", *c, "v001/cinta.c", "-lutil", "-o", "kode1")
+    sw = ["swiftc", "-swift-version", "5", "-target", os.uname().machine + "-apple-macos14.2", "-O"]
+    if not os.path.exists("app1"): subprocess.run(sw + ["v001/main.swift", "-o", "app1"], check=True, stderr=subprocess.DEVNULL)
+    fu = sorted(os.path.join(MAC, "Sources", f) for f in os.listdir(MAC + "/Sources"))
+    if not os.path.exists("app2") or any(os.path.getmtime(f) > os.path.getmtime("app2") for f in fu): sh(*sw, *fu, "-o", "app2")
+
+# ---- señales ----
+
+def wav(f, x, hz):
+    with wave.open(f, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(hz)
+        w.writeframes(np.clip(np.round(x * 32767), -32768, 32767).astype("<i2").tobytes())
+
+def lee(f):
+    """La grabación, sea PCM (0.0.2) o ADPCM en 0.0.1 (se decodifica como la app)."""
+    d = open(f, "rb").read()
+    if d[20] == 1: return np.frombuffer(d[60:len(d) - len(d) % 2], "<i2").astype(float) / 32768
+    paso = [int(x) for x in re.search(r"pasos: \[Int\] = \[(.*?)\]", open(MAC + "/Sources/Codigo.swift").read(), re.S)[1].replace("\n", " ").split(",")]
+    sal = [-1, -1, -1, -1, 2, 4, 6, 8]; out = []
+    for i in range(60, len(d) - 511, 512):
+        b = d[i:i + 512]; p = int.from_bytes(b[:2], "little", signed=True); k = b[2]; out.append(p)
+        for v in b[4:]:
+            for c in (v & 15, v >> 4):
+                s = paso[k]; q = s >> 3
+                if c & 4: q += s
+                if c & 2: q += s >> 1
+                if c & 1: q += s >> 2
+                p = max(-32768, min(32767, p - q if c & 8 else p + q)); k = max(0, min(88, k + sal[c & 7])); out.append(p)
+    return np.array(out, float) / 32768
+
+def voz(seg, hz, semilla, nivel):
+    """Algo con la forma de una voz: sílabas de ruido con el espectro de la voz, y pausas."""
+    r = np.random.default_rng(semilla); n = int(seg * hz)
+    x = signal.sosfilt(signal.butter(2, [120, 3500], "band", fs=hz, output="sos"), r.normal(size=n)) + 0.12 * signal.sosfilt(signal.butter(4, [3500, 7000], "band", fs=hz, output="sos"), r.normal(size=n))
+    e = np.zeros(n); t = 0.3
+    while t < seg - 0.2:
+        d = r.uniform(0.08, 0.3); a, b = int(t * hz), int(min(seg, t + d) * hz)
+        e[a:b] = np.hanning(b - a) * r.uniform(0.5, 1); t += d + (r.uniform(0.5, 1.2) if r.random() < 0.12 else r.uniform(0, 0.08))
+    x *= e
+    act = e > 0.3
+    return x * 10 ** (nivel / 20) / np.sqrt(np.mean(x[act] ** 2))
+
+db = lambda v: 10 * np.log10(np.maximum(v, 1e-14))
+
+# ---- correr ----
+
+class Kode:
+    def __init__(k, exe, nombre, *a):
+        k.wav = nombre + ".wav"; k.log = []
+        k.p = subprocess.Popen(["./" + exe, "--wav", k.wav, "--espera", *map(str, a)], stderr=subprocess.PIPE, text=True)
+        k.tty = k.p.stderr.readline().split()[1]
+        threading.Thread(target=lambda: [k.log.append(l.strip()) for l in k.p.stderr], daemon=True).start()
+    def fin(k, t=40):
+        try: k.p.wait(t)
+        except subprocess.TimeoutExpired: k.p.kill(); k.log.append("NO ACABA")
+        time.sleep(0.05); return "\n".join(k.log)
+
+def app(k, *a, exe="app2", t=45):
+    c = ["./app2", "--cli", "run", "--port", k.tty] if exe == "app2" else ["./app1", "run", "--port", k.tty]
+    r = subprocess.run(c + [str(x) for x in a], capture_output=True, text=True, timeout=t)
+    return r.stdout + r.stderr
+
+fallos = []; salida = {}; cerrojo = threading.Lock()
+def di(caso, ok, txt):
+    with cerrojo:
+        salida.setdefault(caso, []).append(("  ok   " if ok else "  MAL  ") + txt)
+        if not ok: fallos.append(caso)
+
+def comparar(caso, f, ref, min_snr, max_nivel=0.5):
+    """La grabación contra el original a 16 kHz: nivel y ruido por banda, y si falta o sobra alguna muestra."""
+    x = lee(f); hz = 16000
+    c = signal.correlate(x, ref[hz:hz * 3], "valid", method="fft"); d = int(np.argmax(np.abs(c))) - hz
+    def desfase(t):          # cuánto se ha corrido a los t segundos, con decimales
+        a = int(t * hz); r = ref[a:a + 8000]; s = x[a + d - 40:a + d + 8040]
+        q = signal.correlate(s, r, "valid"); i = int(np.argmax(q)); i = min(max(i, 1), len(q) - 2)
+        return i - 40 + 0.5 * (q[i - 1] - q[i + 1]) / (q[i - 1] - 2 * q[i] + q[i + 1])
+    dur = len(ref) / hz
+    ts = np.arange(1, dur - 1.2, 0.5); ts = [t for t in ts if np.sum(ref[int(t * hz):int(t * hz) + 8000] ** 2) > 2]; des = np.array([desfase(t) for t in ts])
+    a, b = hz, int((dur - 1) * hz)
+    frac = np.median(des); R = np.fft.rfft(ref); R *= np.exp(-2j * np.pi * np.fft.rfftfreq(len(ref)) * frac); rr = np.fft.irfft(R, len(ref))
+    y = x[a + d:b + d]; r = rr[a:b]; e = y - r
+    filas = []; ok = True
+    for lo, hi in ((100, 1000), (1000, 4000), (4000, 6500), (6500, 7000)):
+        s = signal.butter(6, [lo, hi], "band", fs=hz, output="sos"); g = lambda v: np.mean(signal.sosfilt(s, v)[800:] ** 2)
+        dn, sn = db(g(y)) - db(g(r)), db(g(r)) - db(g(e)); filas.append(f"{lo}-{hi} Hz: nivel {dn:+.2f} dB, ruido {-sn:.0f} dB")
+        ok &= bool(abs(dn) < max_nivel and (sn > min_snr or lo == 6500))      # en el borde manda la diferencia entre los dos filtros
+    di(caso, ok, "; ".join(filas))
+    di(caso, np.ptp(des) < 1, f"muestras perdidas o repetidas: {np.ptp(des):.2f} de variación en {dur:.0f} s")
+
+def tramos_mudos(x, umbral=0.02):
+    v = np.sqrt(np.convolve(x ** 2, np.ones(160) / 160, "valid")); m = v < umbral
+    return int(m.sum())
+
+def tono(hz_t, seg, hz, a=0.2): return a * np.sin(2 * np.pi * hz_t * np.arange(int(seg * hz)) / hz)
+
+# ---- los casos ----
+
+def pcm():
+    k = Kode("kode2", "pcm", "--serie"); s = app(k, "--meeting", "m.wav", "--mic", "y.wav", "--flat", "--copy", "pcm-copia.wav"); l = k.fin()
+    di("pcm", "pcm16" in s and "guardada" in s and "huecos=0 desbordes=0" in l, s.strip().splitlines()[-1])
+    comparar("pcm", k.wav, REF, 45)
+def adpcm():
+    k = Kode("kode1", "adpcm", "--serie"); s = app(k, "--meeting", "m.wav", "--mic", "y.wav", "--flat"); l = k.fin()
+    di("adpcm", "kode: viejo" in s and "adpcm" in s and "guardada" in s and "huecos=0 desbordes=0" in l, "app nueva, Minutes 0.0.1: " + s.strip().splitlines()[-1])
+    comparar("adpcm", k.wav, REF, 8, 1.0)
+def app_vieja():
+    k = Kode("kode2", "app_vieja"); s = app(k, "--source", "wav:" + B + "/v.wav", "--seconds", 6, "--no-launch", "--now", exe="app1"); l = k.fin()
+    x = lee(k.wav); di("app_vieja", "ACABA done" in l and "huecos=0 desbordes=0" in l and "FUENTE mac" in l and len(x) / 16000 > 5, f"ayudante viejo, Minutes 0.0.2: {l.splitlines()[-1]}")
+def llamada():
+    k = Kode("kode2", "llamada", "--serie", "--boton", 2500, "--mic", "k500.raw"); s = app(k, "--wait-call", "--meeting", "t1000.wav", "--flat", "--seconds", 7); l = k.fin()
+    m = re.search(r"FUENTE mac (\d+)", l); x = lee(k.wav)
+    di("llamada", bool(m) and int(m[1]) < 1200 and "ACABA done" in l, f"botón azul: pasa al Mac a los {m[1] if m else '?'} ms; {l.splitlines()[-1]}")
+    di("llamada", tramos_mudos(x[200:-1000]) == 0, "sin un hueco en la costura")
+def sin_app():
+    k = Kode("kode2", "sin_app", "--boton", 100, "--mic", "k500.raw", "--parar", 2500); l = k.fin()
+    di("sin_app", "FUENTE" not in l and "ACABA stop" in l, "sin la app, el micro del Kode de principio a fin")
+def cable():
+    k = Kode("kode2", "cable", "--serie", "--corta", 4000, "--parar", 8000, "--mic", "k500.raw"); s = app(k, "--meeting", "t1000.wav", "--flat"); l = k.fin(); x = lee(k.wav)
+    m = re.search(r"FUENTE mic (\d+)", l); c = re.search(r"CORTA (\d+)", l)
+    di("cable", "desenchufadoSigue" in s and bool(m), f"cable fuera a los {c[1] if c else '?'} ms, sigue el micro desde {m[1] if m else '?'} ms; {l.splitlines()[-1]}")
+    di("cable", tramos_mudos(x[200:-1000]) == 0 and abs(len(x) / 16 - 8060) < 150, f"ni un hueco; dura {len(x) / 16:.0f} ms de unos 8000")
+def matada():
+    k = Kode("kode2", "matada", "--parar", 7000, "--mic", "k500.raw")
+    p = subprocess.Popen(["./app2", "--cli", "run", "--port", k.tty, "--meeting", "t1000.wav", "--flat"], stdout=subprocess.DEVNULL); time.sleep(4); p.kill(); p.wait(); l = k.fin(); x = lee(k.wav)
+    di("matada", "FUENTE mic" in l and "ACABA stop" in l and tramos_mudos(x[200:-1000]) == 0, f"la app se cierra de golpe: {l.splitlines()[-1]}, sin huecos")
+def cambio():
+    k = Kode("kode2", "cambio", "--boton", 100, "--mic", "k500.raw"); time.sleep(1.5); s = app(k, "--switch", "--meeting", "t1000.wav", "--flat", "--seconds", 4); l = k.fin(); x = lee(k.wav)
+    m = re.search(r"FUENTE mac (\d+)", l)
+    di("cambio", bool(m) and int(m[1]) > 1000 and "ACABA done" in l and tramos_mudos(x[200:-1000]) == 0, f"«Switch to Mac audio» a los {m[1] if m else '?'} ms, sin huecos")
+def enchufar():
+    k = Kode("kode2", "enchufar", "--boton", 100, "--mic", "k500.raw", "--parar", 6000); time.sleep(1.5); s = app(k, "--wait-call", "--meeting", "t1000.wav", "--seconds", 4); l = k.fin()
+    di("enchufar", "conMicro" in s and "FUENTE mac" not in l, "enchufar con el micro ya grabando no cambia nada")
+def parar_kode():
+    k = Kode("kode2", "parar_kode", "--parar", 3000); s = app(k, "--meeting", "m.wav", "--flat"); l = k.fin()
+    di("parar_kode", "paradaEnKode" in s and "ACABA stop" in l, "Stop en el Kode")
+def llena():
+    k = Kode("kode2", "llena", "--llena", 3000); s = app(k, "--meeting", "m.wav", "--flat"); k.fin(); di("llena", "tarjetaLlena" in s, "tarjeta llena")
+def menu():
+    k = Kode("kode2", "menu", "--menu"); s = app(k, "--meeting", "m.wav", "--flat", "--seconds", 5); l = k.fin()
+    di("menu", "ABRE" in l and "conMac" in s and "ACABA done" in l, "desde el menú del Kode: abre Minutes y graba")
+def sin_minutes():
+    k = Kode("kode2", "sin_minutes", "--sin-minutes", "--dura", 7000); s = app(k, "--meeting", "m.wav", "--flat"); k.p.kill(); di("sin_minutes", "sinMinutes" in s, "Kode sin Minutes: lo dice")
+def convivir():
+    k = Kode("kode2", "convivir", "--serie", "--dura", 9000)
+    p = subprocess.Popen(["./app2", "--cli", "run", "--port", k.tty, "--wait-call"], stdout=subprocess.PIPE, text=True); time.sleep(2)
+    f = os.open(k.tty, os.O_RDWR | os.O_NOCTTY); tty.setraw(f); a = termios.tcgetattr(f); a[4] = a[5] = termios.B115200; termios.tcsetattr(f, termios.TCSANOW, a)
+    bien = 0
+    for _ in range(10):
+        os.write(f, b"app_list\n"); r = b""; t = time.time()
+        while b">ok" not in r and time.time() - t < 1: r += os.read(f, 4096)
+        bien += r.count(b'name="acta"') == 1 and b'name="paint"' in r; time.sleep(0.1)
+    os.close(f); time.sleep(0.2); p.terminate(); s = p.communicate(timeout=10)[0]; k.p.kill()
+    di("convivir", bien == 10 and "enUso" in s, f"otro programa abre el puerto: {bien} de 10 respuestas enteras, la app lo suelta")
+def ocupado():
+    k = Kode("kode2", "ocupado", "--serie", "--dura", 9000)
+    f = os.open(k.tty, os.O_RDWR | os.O_NOCTTY); tty.setraw(f); a = termios.tcgetattr(f); a[2] |= termios.CLOCAL; a[4] = a[5] = termios.B115200; termios.tcsetattr(f, termios.TCSANOW, a)
+    p = subprocess.Popen(["./app2", "--cli", "run", "--port", k.tty, "--wait-call"], stdout=subprocess.PIPE, text=True); time.sleep(3)
+    ig = termios.tcgetattr(f)[4] == termios.B115200; os.close(f); p.terminate(); s = p.communicate(timeout=10)[0]; k.p.kill()
+    di("ocupado", ig and "enUso" in s and "listo" not in s, "el puerto ya lo tiene otro: no se le toca")
+def dormir():
+    k = Kode("kode2", "dormir", "--serie", "--parar", 7000, "--mic", "k500.raw"); s = app(k, "--meeting", "t1000.wav", "--flat", "--sleep", 4); l = k.fin(); x = lee(k.wav)
+    m = re.search(r"FUENTE mic (\d+)", l); d = re.search(r"FUENTE mac (\d+)", l)
+    di("dormir", bool(m) and int(m[1]) < 4700 and "dormido" in s and "ACABA stop" in l and tramos_mudos(x[200:-1000]) == 0, f"el Mac se duerme a los 4 s: avisa, y el micro sigue desde {m[1] if m else '?'} ms, sin huecos")
+def eco():
+    subprocess.run(["./app2", "--cli", "mix", "--meeting", "em.wav", "--mic", "ey.wav", "--copy", "eco.wav"], check=True, stdout=subprocess.PIPE)
+    subprocess.run(["./app2", "--cli", "mix", "--mic", "ey.wav", "--copy", "eco-mic.wav"], check=True, stdout=subprocess.PIPE)
+    # Lo que queda del eco: la parte de la mezcla que se parece a la reunión con el retraso del altavoz (180 ms), contra la directa
+    x, m = lee44("eco.wav"), signal.resample_poly(E_REUNION, 1, 3); n = len(m)
+    q = signal.correlate(x, m, "full", method="fft") / np.sum(m ** 2); c = int(np.argmax(np.abs(q)))
+    directo = np.abs(q[c]); vuelto = np.max(np.abs(q[c + 2700:c + 3100]))
+    di("eco", 20 * np.log10(vuelto / directo) < -20, f"eco que entra a -8 dB: queda a {20 * np.log10(vuelto / directo):.0f} dB de la voz directa")
+    y = signal.resample_poly(E_YO, 1, 3); t = slice(int(14.5 * 16000), int(19.5 * 16000))      # la parte en la que solo hablo yo
+    q = signal.correlate(x, y[t], "valid", method="fft"); d = int(np.argmax(np.abs(q))); s = x[d:d + len(y[t])]
+    rs = []
+    for i in range(1600, len(s) - 9600, 8000):        # medio segundo cada vez: el nivelado se mueve despacio y no cuenta
+        A = np.stack([y[t][i + j:i + j + 8000] for j in range(-8, 9)], 1); w = np.linalg.lstsq(A, s[i:i + 8000], rcond=None)[0]; z = A @ w
+        rs.append(db(np.mean(z ** 2)) - db(np.mean((s[i:i + 8000] - z) ** 2)))
+    r = np.median(rs); di("eco", r > 20, f"mi voz, hablando solo yo, sale entera: {r:.0f} dB sobre lo que le cambia el quitaecos")
+    dt = slice(int(9 * 16000), int(13.5 * 16000)); q = signal.correlate(x, y[dt], "valid", method="fft"); d2 = int(np.argmax(np.abs(q)))
+    di("eco", abs(d2 - (d - t.start + dt.start)) < 3, "hablando los dos a la vez, la mía sigue ahí y en su sitio")
+def lee44(f):
+    with wave.open(f) as w: return np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(float) / 32768
+def niveles():
+    r = subprocess.run(["./app2", "--cli", "mix", "--meeting", "nm.wav", "--mic", "ny.wav", "--copy", "niv.wav"], check=True, stdout=subprocess.PIPE, text=True)
+    x = lee44("niv.wav")
+    # primero habla uno y luego el otro, y al final los dos a gritos
+    nivel = lambda a, b: db(np.percentile([np.mean(x[i:i + 800] ** 2) for i in range(int(a * 16000), int(b * 16000), 800)], 80))
+    a, b = nivel(7, 10), nivel(17, 20); di("niveles", abs(a - b) < 5 and "off" in r.stdout, f"reunión a -38 dBFS y micro a -14: en la mezcla {a:.0f} y {b:.0f} dBFS; sin eco no toca nada")
+    p = np.max(np.abs(x)); di("niveles", p < 0.97, f"los dos a la vez y fuerte: pico {20 * np.log10(p):.1f} dBFS, sin recortar")
+
+if __name__ == "__main__":
+    t0 = time.time(); compilar()
+    hz = 48000; m, y = voz(12, hz, 1, -22), voz(12, hz, 2, -24)
+    wav("m.wav", m, hz); wav("y.wav", y, hz); REF = signal.resample_poly(lee44("m.wav") + lee44("y.wav"), 1, 3, window=("kaiser", 9))
+    wav("v.wav", signal.resample_poly(m, 1, 3), 16000); wav("t1000.wav", tono(1000, 14, hz), hz)
+    np.round(tono(500, 60, 16000) * 32767).astype("<i2").tofile("k500.raw")
+    E_REUNION = voz(20, hz, 3, -22); E_REUNION[14 * hz:] = 0; E_YO = voz(20, hz, 4, -26); E_YO[:8 * hz] = 0
+    sala = np.zeros(int(0.35 * hz)); r = np.random.default_rng(5); k = int(0.18 * hz); sala[k] = 1
+    co = np.arange(len(sala) - k); sala[k:] += r.normal(size=len(co)) * np.exp(-co / (0.03 * hz)) * 0.04
+    e = signal.fftconvolve(E_REUNION, sala)[:len(E_REUNION)] * 10 ** (-8 / 20); wav("em.wav", E_REUNION, hz); wav("ey.wav", E_YO + e + r.normal(size=len(e)) * 3e-4, hz)
+    a, b = voz(25, hz, 6, -38), voz(25, hz, 7, -14); a[10 * hz:20 * hz] = 0; b[:10 * hz] = 0; a[20 * hz:] *= 25
+    wav("nm.wav", np.clip(a, -1, 1), hz); wav("ny.wav", np.clip(b, -1, 1), hz)
+    print(f"compilado en {time.time() - t0:.0f} s"); t0 = time.time()
+    casos = [pcm, adpcm, app_vieja, llamada, sin_app, cable, matada, cambio, enchufar, parar_kode, llena, menu, sin_minutes, convivir, ocupado, dormir, eco, niveles]
+    if len(sys.argv) > 1: casos = [c for c in casos if c.__name__ in sys.argv[1:]]
+    def corre(c):
+        try: c()
+        except Exception as x: di(c.__name__, False, f"{type(x).__name__}: {x}")
+    h = [threading.Thread(target=corre, args=(c,)) for c in casos]
+    [x.start() for x in h]; [x.join() for x in h]
+    for c in casos: print(c.__name__); print("\n".join(salida.get(c.__name__, ["  MAL  nada"])))
+    print(f"{'FALLA: ' + ', '.join(sorted(set(fallos))) if fallos else 'PASA'} en {time.time() - t0:.0f} s"); sys.exit(bool(fallos))

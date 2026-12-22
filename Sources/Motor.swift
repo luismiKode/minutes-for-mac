@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// El hilo que habla con el Kode. En reposo solo escucha; manda audio cuando la persona graba (aquí o con el botón del Kode).
+
+import Foundation
+
+enum ConKode: Equatable {
+    case ninguno, elegir, enUso, mirando, sinRespuesta
+    case otraApp                 // el Kode contesta, pero Minutes no está abierta
+    case viejo                   // Minutes 0.0.1: graba si se empieza aquí, pero no sabe avisar ni seguir sola
+    case listo
+}
+enum Grabando: Equatable { case no, abriendo, conMicro, conMac, cerrando }
+
+enum Aviso: Equatable {
+    case guardada, paradaEnKode, tarjetaLlena, falloTarjeta, sigueEnKode, desenchufadoSigue, desenchufadoGuardado, dormido
+    case sinMinutes, noDisponible, sinAudio, noContesta, enUso, faltaPermiso
+}
+
+struct Ajustes: Equatable {
+    var conMicro = true
+    var microUid: String?
+    var escuchar = true          // al pulsar el botón azul, el audio del Mac
+    var kode: String?
+    var permitido = true         // la bienvenida está hecha y hay permiso: sin eso no se contesta al Kode
+}
+
+struct Estado: Equatable {
+    var kodes = [KodeUsb]()
+    var kode = ConKode.ninguno
+    var grabando = Grabando.no
+    var ms = 0
+    var reunion: Float = 0, tu: Float = 0
+    var reunionMuda = false      // ni una muestra distinta de cero en toda la sesión
+    var micMudo = false
+    var quitaEco = false
+    var adpcm = false
+    var aviso: Aviso?
+}
+
+struct Medidas { var tramas = 0, bytes = 0, colaMax = 0, enVueloMax = 0, segundos = 0.0; var acoplo: Float = 0; var formato = "" }
+
+final class Motor {
+    enum Pedido { case grabar, cambiar, parar, irse(DispatchSemaphore), adios(DispatchSemaphore) }
+
+    var alCambiar: ((Estado) -> Void)?
+    var carpetaCopia: (() -> CopiaWav?)?
+    /// Pruebas: de dónde sale el audio en vez de las tarjetas de sonido, y un puerto fijo.
+    var fuentes: (() -> (Mezclador, () -> Bool, () -> Void)?)?
+    var puertoFijo: String?
+    var soloAdpcm = false
+    var registro: ((String) -> Void)?
+    var eco = false
+    private(set) var medidas = Medidas()
+
+    private let l = NSLock()
+    private var pedidos = [Pedido](), ajustes = Ajustes()
+    private var e = Estado(), publicado = Estado()
+    private var puerto: Puerto?, usb: KodeUsb?
+    private var tKodes = Date.distantPast, tAbrir = Date.distantPast, tSonda = Date.distantPast
+    private var faseKode = "idle", faseMs = 0, faseT = Date()
+    private var llamado = false
+    private var dormido = false, muerto = false
+
+    func pedir(_ p: Pedido) { l.lock(); pedidos.append(p); l.unlock() }
+    func poner(_ a: Ajustes) { l.lock(); ajustes = a; l.unlock() }
+    private var aj: Ajustes { l.lock(); defer { l.unlock() }; return ajustes }
+    private func toma() -> Pedido? { l.lock(); defer { l.unlock() }; return pedidos.isEmpty ? nil : pedidos.removeFirst() }
+    func despertar() { l.lock(); dormido = false; l.unlock() }
+    private var durmiendo: Bool { l.lock(); defer { l.unlock() }; return dormido }
+
+    func empezar() {
+        let h = Thread { [weak self] in while let yo = self, !yo.muerto { autoreleasepool { yo.vuelta() } } }
+        h.qualityOfService = .userInitiated
+        h.name = "minutes.kode"
+        h.start()
+    }
+
+    private func log(_ s: String) { registro?(s) }
+    /// Lo que cuenta, al momento; los medidores y el reloj, 20 veces por segundo.
+    private var tPub = Date.distantPast
+    private func publicar() {
+        guard e != publicado, e.grabando != publicado.grabando || e.kode != publicado.kode || e.aviso != publicado.aviso || Date().timeIntervalSince(tPub) > 0.05 else { return }
+        tPub = Date(); publicado = e; alCambiar?(e)
+    }
+
+    // MARK: En reposo
+
+    private func vuelta() {
+        if durmiendo { usleep(200_000); while let p = toma() { if case .irse(let s) = p { s.signal() }; if case .adios(let s) = p { muerto = true; s.signal() } }; return }
+        buscar()
+        if let p = puerto {
+            p.leer(60)
+            atender()
+            if !p.vivo { soltar(p.cedido ? .enUso : .mirando) }
+            else if e.kode != .listo && Date().timeIntervalSince(tSonda) > 12 { sondear() }
+            else if e.kode == .listo && Date().timeIntervalSince(tSonda) > 20 { sondear() }      // y de paso, el Kode sabe que seguimos aquí
+        } else { usleep(100_000) }
+        if case .conMicro = e.grabando { e.ms = faseMs + Int(Date().timeIntervalSince(faseT) * 1000) / 1000 * 1000 }
+        while let p = toma() {
+            switch p {
+            case .grabar: grabar("start")
+            case .cambiar: grabar("switch")
+            case .parar: if e.grabando == .conMicro { _ = puerto?.orden("function name=\"mx_stop\"") }
+            case .irse(let s): l.lock(); dormido = true; l.unlock(); soltar(.mirando); s.signal()
+            case .adios(let s): muerto = true; soltar(.mirando); s.signal()
+            }
+        }
+        if llamado {
+            llamado = false
+            let a = aj
+            if a.escuchar && a.permitido { log("el Kode llama"); grabar("call") } else if a.escuchar { e.aviso = .faltaPermiso }
+        }
+        publicar()
+    }
+
+    private func soltar(_ k: ConKode) {
+        puerto?.cerrar(); puerto = nil
+        e.kode = k
+        tAbrir = Date().addingTimeInterval(k == .enUso ? 3 : 0.5)
+        if e.grabando == .conMicro { e.grabando = .no }
+    }
+
+    private func buscar() {
+        guard Date().timeIntervalSince(tKodes) > 0.7 else { return }
+        tKodes = Date()
+        e.kodes = puertoFijo.map { [KodeUsb(puerto: $0, serie: "PRUEBA")] } ?? kodesEnchufados()
+        let a = aj
+        let elegido = e.kodes.first { $0.id == a.kode } ?? (e.kodes.count == 1 ? e.kodes[0] : nil)
+        if elegido != usb {
+            if puerto != nil { soltar(.mirando) }
+            usb = elegido
+            tAbrir = Date().addingTimeInterval(puertoFijo == nil ? 1.2 : 0)       // que acabe de aparecer
+            faseKode = "idle"
+            if elegido != nil { e.kode = .mirando; if e.aviso != .desenchufadoSigue { e.aviso = nil } }
+        }
+        guard let u = usb else { e.kode = e.kodes.isEmpty ? .ninguno : .elegir; e.grabando = .no; return }
+        if puerto == nil && Date() >= tAbrir { abrir(u) }
+    }
+
+    private func abrir(_ u: KodeUsb, forzar: Bool = false) {
+        switch Puerto.abrir(u.puerto, forzar: forzar) {
+        case .abierto(let p): p.eco = eco; puerto = p; sondear()
+        case .enUso: e.kode = .enUso; tAbrir = Date().addingTimeInterval(3)
+        case .falla: tAbrir = Date().addingTimeInterval(2)
+        }
+    }
+
+    /// ¿Está Minutes, y cuál? Se repite de vez en cuando: son dos líneas.
+    private func sondear() {
+        tSonda = Date()
+        guard let p = puerto else { return }
+        switch p.orden("function name=\"mx_here\" arg=\"2\"") {
+        case .ok: e.kode = .listo
+        case .err:
+            if case .ok(let f) = p.orden("function_list", espera: 3), f.contains(where: { $0.contains("\"mx_start\"") }) { e.kode = .viejo }
+            else { e.kode = .otraApp }
+        case .nada: if p.vivo { e.kode = .sinRespuesta }
+        }
+        atender()
+    }
+
+    private func atender() {
+        guard let p = puerto else { return }
+        for a in p.avisos {
+            let t = a.split(separator: " ")
+            switch t.first {
+            case "hello": tSonda = .distantPast; e.kode = .mirando
+            case "call": llamado = true
+            case "rec" where t.count >= 3:
+                faseKode = String(t[1]); faseMs = Int(t[2]) ?? 0; faseT = Date()
+                if faseKode == "idle" {
+                    e.grabando = .no
+                    if let v = e.aviso, [.sigueEnKode, .desenchufadoSigue, .dormido, .faltaPermiso].contains(v) { e.aviso = nil }     // ya no sigue: acabó
+                } else { e.grabando = .conMicro; e.ms = faseMs; if e.aviso != .sigueEnKode && e.aviso != .dormido && e.aviso != .faltaPermiso { e.aviso = nil } }
+            default: break
+            }
+        }
+        p.avisos.removeAll()
+    }
+
+    // MARK: Grabar
+
+    private func falla(_ a: Aviso) { e.aviso = a; e.grabando = faseKode == "idle" ? .no : .conMicro; publicar() }
+
+    private func grabar(_ modo: String) {
+        guard usb != nil else { return }
+        e.aviso = nil
+        if modo != "call" { e.grabando = .abriendo; e.ms = 0; publicar() }
+        if puerto == nil, let u = usb { abrir(u, forzar: modo != "call") }
+        guard puerto != nil else { return falla(e.kode == .enUso ? .enUso : .noContesta) }
+        if e.kode != .listo && e.kode != .viejo { sondear() }
+        if modo == "start" && e.kode == .otraApp && !abrirMinutes() { return }
+        guard e.kode == .listo || e.kode == .viejo else { return falla(.noContesta) }
+
+        // el sonido primero, que tarda unas décimas; el Kode espera
+        let mez: Mezclador, seAcabo: () -> Bool, cerrar: () -> Void, cap: Captura?
+        if let f = fuentes {
+            guard let r = f() else { return falla(.sinAudio) }
+            (mez, seAcabo, cerrar) = r; cap = nil
+        } else {
+            let a = aj
+            let c = Captura(conMicro: a.conMicro, uid: a.microUid)
+            if c.falloMac != nil && (c.micro == nil || c.falloMic != nil) { c.parar(); return falla(.sinAudio) }
+            mez = Mezclador(reunion: c.reunion, micro: c.micro); seAcabo = { false }; cerrar = { c.parar() }; cap = c
+        }
+        let act = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "Recording a meeting")
+        defer { cerrar(); ProcessInfo.processInfo.endActivity(act); e.reunion = 0; e.tu = 0; publicar() }
+        _ = cap
+        let copia = carpetaCopia?()
+        defer { copia?.cerrar() }
+        puerto?.exclusivo(true)
+        defer { puerto?.exclusivo(false) }
+        medidas = Medidas()
+        if e.kode == .listo && !soloAdpcm { pcm(modo, mez, seAcabo, copia) } else { adpcm(mez, seAcabo, copia) }
+        medidas.acoplo = mez.acoplo
+        tSonda = .distantPast
+    }
+
+    /// Solo si la persona ha pulsado Record y el Kode está en su menú.
+    private func abrirMinutes() -> Bool {
+        guard let p = puerto else { falla(.noContesta); return false }
+        guard case .ok(let apps) = p.orden("app_list", espera: 6) else { falla(.noDisponible); return false }
+        guard apps.contains(where: { $0.contains("name=\"acta\"") }) else { falla(.sinMinutes); return false }
+        log("abriendo Minutes en el Kode")
+        guard case .ok = p.orden("app_run name=\"acta\"", espera: 5) else { falla(.noDisponible); return false }
+        let fin = Date().addingTimeInterval(25)
+        while Date() < fin {
+            if let p = puerto, p.vivo { p.leer(100) } else {      // al cambiar de app el puerto puede irse un momento
+                puerto?.cerrar(); puerto = nil
+                usleep(300_000)
+                if let u = usb, let v = (puertoFijo != nil ? [u] : kodesEnchufados()).first(where: { $0.id == u.id }) {
+                    usb = v
+                    if case .abierto(let q) = Puerto.abrir(v.puerto) { q.eco = eco; puerto = q }
+                }
+                continue
+            }
+            if Date().timeIntervalSince(tSonda) > 1 { sondear() }
+            if e.kode == .listo || e.kode == .viejo { usleep(700_000); return true }     // que pinte su inicio
+        }
+        falla(.noContesta)
+        return false
+    }
+
+    private func niveles(_ m: Mezclador, _ t0: Date) {
+        e.reunion = m.nivelR; e.tu = m.nivelM; e.quitaEco = m.quitaEco
+        let s = Date().timeIntervalSince(t0)
+        e.reunionMuda = s > 8 && m.reunion != nil && m.reunion!.estado.pico == 0
+        e.micMudo = s > 8 && m.micro != nil && m.micro!.estado.pico == 0
+        medidas.segundos = s
+    }
+
+    private func pcm(_ modo: String, _ mez: Mezclador, _ seAcabo: () -> Bool, _ copia: CopiaWav?) {
+        guard let p = puerto else { return }
+        guard case .ok = p.orden("function name=\"mx_pcm\" arg=\"\(modo)\"", espera: 2) else {
+            if modo == "call" { return }                  // el Kode ya no esperaba: sigue con su micro, y así se ve
+            return falla(.noDisponible)
+        }
+        var ventana = 0
+        let limite = Date().addingTimeInterval(2)
+        while p.vivo && ventana == 0 && Date() < limite {
+            p.leer(10)
+            for a in p.avisos where a.hasPrefix("ready") { ventana = Int(a.components(separatedBy: "win=").last ?? "") ?? 4096 }
+            if ventana == 0 { atenderFase(p) } else { p.avisos.removeAll() }
+        }
+        guard ventana > 0 else { return falla(.noContesta) }
+        medidas.formato = "pcm16"
+        log("PCM de 16 bits, ventana \(ventana)")
+
+        let base = modo == "start" ? 0 : faseMs, t0 = Date()
+        let LARGO = Trama.muestras * 2 + 8
+        var pend = [Int16](), cola = [[UInt8]](), medio = ArraySlice<UInt8>()
+        var seq = 0, mandadas = 0, vistas = 0, fin: String?, pidio: Trama.Tipo?, tPidio = Date(), cedo: DispatchSemaphore?, adios = false, tVista = Date()
+        e.grabando = .conMac; e.adpcm = false
+        while p.vivo && fin == nil {
+            let nuevo = mez.sacar()
+            if pidio == nil {
+                copia?.escribir(nuevo)
+                pend.append(contentsOf: nuevo)
+                while pend.count >= Trama.muestras {
+                    cola.append(Trama.hacer(.audio, seq: seq, pend[0..<Trama.muestras])); seq += 1
+                    pend.removeFirst(Trama.muestras)
+                }
+                var orden: Trama.Tipo?
+                while let q = toma() {
+                    switch q {
+                    case .parar: orden = .parar
+                    case .irse(let s): orden = .meVoy; cedo = s; l.lock(); dormido = true; l.unlock()
+                    case .adios(let s): orden = .meVoy; cedo = s; adios = true
+                    default: break
+                    }
+                }
+                if seAcabo() { orden = orden ?? .parar }
+                if let o = orden {
+                    if !pend.isEmpty { cola.append(Trama.hacer(.audio, seq: seq, pend[...])); seq += 1; pend.removeAll() }
+                    cola.append(Trama.hacer(o, seq: seq))
+                    pidio = o; tPidio = Date()
+                    e.grabando = .cerrando
+                }
+            }
+            medidas.colaMax = max(medidas.colaMax, cola.count * 32)
+            while true {
+                if medio.isEmpty {
+                    guard !cola.isEmpty, (mandadas - vistas + 1) * LARGO <= ventana || cola[0].count == 8 else { break }
+                    medio = cola.removeFirst()[...]
+                    if medio.count > 8 { mandadas += 1; medidas.tramas += 1 }
+                }
+                let n = p.escribirYa(medio)
+                medidas.bytes += n
+                medio = medio.dropFirst(n)
+                if !medio.isEmpty { break }
+            }
+            medidas.enVueloMax = max(medidas.enVueloMax, (mandadas - vistas) * LARGO)
+            p.leer(5)
+            for a in p.avisos {
+                if a.hasPrefix("ack ") { vistas = Int(a.dropFirst(4)) ?? vistas; tVista = Date() }
+                else if a.hasPrefix("end ") { fin = String(a.dropFirst(4)) }
+            }
+            atenderFase(p)
+            if vistas == mandadas { tVista = Date() } else if Date().timeIntervalSince(tVista) > 10 { fin = "" }     // colgado: una tarjeta lenta no llega a tanto
+            if let _ = pidio, Date().timeIntervalSince(tPidio) > 6 { fin = "" }
+            if cedo != nil && Date().timeIntervalSince(tPidio) > 1 { fin = "cut" }
+            e.ms = base + Int(Date().timeIntervalSince(t0) * 1000)
+            niveles(mez, t0)
+            publicar()
+        }
+        log("fin: \(fin ?? (p.vivo ? "?" : "sin cable"))")
+        e.grabando = .no
+        switch fin {
+        case "stop": e.aviso = .paradaEnKode; faseKode = "idle"
+        case "done": e.aviso = .guardada; faseKode = "idle"
+        case "full": e.aviso = .tarjetaLlena; faseKode = "idle"
+        case "card": e.aviso = .falloTarjeta; faseKode = "idle"
+        case "busy", "timeout": e.aviso = .noDisponible
+        case "cut": e.aviso = cedo != nil ? .dormido : .sigueEnKode; e.grabando = .conMicro; faseMs = e.ms; faseT = Date()
+        case nil: e.aviso = .desenchufadoSigue; faseKode = "idle"; soltar(.mirando)
+        default: e.aviso = .noContesta
+        }
+        if fin != nil { usleep(400_000) }               // el Kode vuelve a la consola de líneas tras 300 ms de silencio
+        if adios { muerto = true }
+        if cedo != nil { soltar(.mirando); cedo?.signal() }
+    }
+
+    /// En pleno flujo: del Kode solo interesa si está con el micro o con el Mac.
+    private func atenderFase(_ p: Puerto) {
+        for a in p.avisos where a.hasPrefix("rec ") {
+            let t = a.split(separator: " ")
+            if t.count >= 3 { faseKode = String(t[1]); faseMs = Int(t[2]) ?? 0; faseT = Date() }
+        }
+        p.avisos.removeAll()
+    }
+
+    /// Minutes 0.0.1: bloques ADPCM en líneas de consola. Si el cable se va, esa versión cierra la grabación y la guarda.
+    private func adpcm(_ mez: Mezclador, _ seAcabo: () -> Bool, _ copia: CopiaWav?) {
+        guard let p = puerto else { return }
+        guard case .ok = p.orden("function name=\"mx_start\" arg=\"1\"", espera: 2) else { return falla(.noDisponible) }
+        medidas.formato = "adpcm"
+        log("ADPCM: el Kode lleva una Minutes antigua")
+        let L = 128, t0 = Date()
+        var pend = [Int16](), flujo = [UInt8](), indice = 0, seq = 0, enVuelo = 0
+        var fin: Aviso?, para = false, cedo: DispatchSemaphore?, adios = false
+        e.grabando = .conMac; e.adpcm = true
+        while p.vivo && fin == nil {
+            let nuevo = mez.sacar()
+            copia?.escribir(nuevo)
+            pend.append(contentsOf: nuevo)
+            while let q = toma() {
+                switch q {
+                case .parar: para = true
+                case .irse(let s): para = true; cedo = s; l.lock(); dormido = true; l.unlock()
+                case .adios(let s): para = true; cedo = s; adios = true
+                default: break
+                }
+            }
+            if seAcabo() { para = true }
+            if para && !pend.isEmpty { pend.append(contentsOf: [Int16](repeating: 0, count: (Adpcm.muestras - pend.count % Adpcm.muestras) % Adpcm.muestras)) }
+            while pend.count >= Adpcm.muestras {
+                flujo.append(contentsOf: Adpcm.codificar(pend[0..<Adpcm.muestras], &indice))
+                pend.removeFirst(Adpcm.muestras)
+            }
+            while flujo.count >= L && enVuelo < 24 && p.vivo {
+                let l = String(format: "function name=\"mx\" arg=\"%02x%@\"\n", seq & 0xFF, Data(flujo[0..<L]).base64EncodedString())
+                p.escribir(Array(l.utf8)); medidas.bytes += l.utf8.count; medidas.tramas += 1
+                flujo.removeFirst(L); seq += 1; enVuelo += 1
+            }
+            medidas.colaMax = max(medidas.colaMax, flujo.count / 8); medidas.enVueloMax = max(medidas.enVueloMax, enVuelo * 200)
+            p.leer(5)
+            let c = p.contestadas()
+            enVuelo = max(0, enVuelo - c.ok - c.err)
+            p.avisos.removeAll()
+            if c.err > 0 { fin = .paradaEnKode }
+            if para && flujo.count < L && enVuelo == 0 { _ = p.orden("function name=\"mx_stop\""); fin = cedo != nil ? .dormido : .guardada }
+            if para && cedo != nil && !p.vivo { break }
+            e.ms = Int(Date().timeIntervalSince(t0) * 1000)
+            niveles(mez, t0)
+            publicar()
+        }
+        e.grabando = .no; faseKode = "idle"
+        if let f = fin { e.aviso = f } else { e.aviso = .desenchufadoGuardado; soltar(.mirando) }
+        log("fin: \(e.aviso!)")
+        if adios { muerto = true }
+        if cedo != nil { soltar(.mirando); cedo?.signal() }
+    }
+}

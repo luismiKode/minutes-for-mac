@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// La línea de comandos, para las pruebas. No arranca la app ni pide permisos:
+//   "Minutes for Mac" --cli devices
+//   "Minutes for Mac" --cli run --port <tty> [--meeting m.wav] [--mic y.wav] [--flat] [--adpcm] [--wait-call | --switch] [--seconds N] [--sleep N] [--copy c.wav] [-v]
+//   "Minutes for Mac" --cli mix --meeting m.wav --mic y.wav --copy c.wav [--flat]
+//   "Minutes for Mac" --cli render <carpeta>
+// `run` sin WAV graba de verdad (y ahí macOS sí pregunta).
+
+import AppKit
+import Foundation
+
+private var parada = false
+
+enum Ordenes {
+    static func correr(_ args: [String]) -> Int32 {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        var a = args
+        let verbo = a.isEmpty ? "" : a.removeFirst()
+        func valor(_ k: String) -> String? { a.firstIndex(of: k).flatMap { $0 + 1 < a.count ? a[$0 + 1] : nil } }
+        let plano = a.contains("--flat")
+        let reunion = valor("--meeting").map { FuenteWav.leer($0) }, mic = valor("--mic").map { FuenteWav.leer($0) }
+        if (reunion.map { $0 == nil } ?? false) || (mic.map { $0 == nil } ?? false) { print("cannot read the WAV"); return 2 }
+
+        func mezclador() -> (Mezclador, () -> Bool, () -> Void) {
+            let pr = reunion != nil ? Pista(margen: 45_000) : nil, pm = mic != nil ? Pista(margen: 45_000) : nil
+            let m = Mezclador(reunion: pr, micro: pm, plano: plano)
+            var f = [FuenteWav](); let t0 = ahoraUs()
+            if let r = reunion, let r { f.append(FuenteWav(r.x, hz: r.hz, t0: t0, a: pr!)) }
+            if let r = mic, let r { f.append(FuenteWav(r.x, hz: r.hz, t0: t0, a: pm!)) }
+            return (m, { f.allSatisfy { $0.acabada } }, { f.forEach { $0.parar() } })
+        }
+        func copia() -> CopiaWav? { valor("--copy").flatMap { CopiaWav(url: URL(fileURLWithPath: $0)) } }
+
+        switch verbo {
+        case "devices":
+            let k = kodesEnchufados()
+            if k.isEmpty { print("no Kode connected") }
+            for d in k { print("\(d.puerto)  \(d.serie)") }
+            return 0
+        case "render":
+            return MainActor.assumeIsolated { Laminas.dibujar(en: a.first ?? ".") }
+        case "mix":
+            let (m, acabada, cerrar) = mezclador()
+            guard let c = copia() else { return 64 }
+            while !acabada() { c.escribir(m.sacar()); usleep(5000) }
+            cerrar(); c.cerrar()
+            print(String(format: "echo path %.1f dB, suppressor %@", m.acoplo, m.quitaEco ? "on" : "off"))
+            return 0
+        case "run":
+            let motor = Motor()
+            motor.puertoFijo = valor("--port")
+            motor.soloAdpcm = a.contains("--adpcm")
+            motor.eco = a.contains("-v")
+            motor.registro = { print($0) }
+            motor.carpetaCopia = copia
+            if reunion != nil || mic != nil { motor.fuentes = { mezclador() } }
+            var ult = Estado(), empezo = false, acabo = false
+            let l = NSLock()
+            motor.alCambiar = { e in
+                l.lock(); defer { l.unlock() }
+                if e.kode != ult.kode { print("kode: \(e.kode)") }
+                if e.grabando != ult.grabando { print("recording: \(e.grabando) at \(e.ms) ms") }
+                if let v = e.aviso, v != ult.aviso { print("notice: \(v)") }
+                if e.grabando == .conMac { empezo = true }
+                if empezo && (e.grabando == .no || e.grabando == .conMicro) { acabo = true }
+                if e.aviso != nil && !empezo && e.grabando == .no { acabo = true }
+                ult = e
+            }
+            signal(SIGINT) { _ in parada = true }; signal(SIGTERM) { _ in parada = true }
+            motor.empezar()
+            let t0 = Date(), seg = Double(valor("--seconds") ?? "") ?? 1e9
+            if !a.contains("--wait-call") { motor.pedir(a.contains("--switch") ? .cambiar : .grabar) }
+            let sueno = Double(valor("--sleep") ?? "") ?? 1e9           // como si el Mac se durmiera
+            var pedida = false, dormida = false, tFin: Date?
+            while true {
+                usleep(20_000)
+                l.lock(); let fin = acabo; l.unlock()
+                if fin && tFin == nil { tFin = Date() }
+                if let t = tFin, Date().timeIntervalSince(t) > 0.6 { break }
+                if !dormida && Date().timeIntervalSince(t0) > sueno { dormida = true; motor.pedir(.irse(DispatchSemaphore(value: 0))) }
+                if !pedida && (parada || Date().timeIntervalSince(t0) > seg) { pedida = true; motor.pedir(.parar); if !empezo { break } }
+            }
+            let s = DispatchSemaphore(value: 0)
+            motor.pedir(.adios(s)); _ = s.wait(timeout: .now() + 3)
+            let m = motor.medidas
+            print(String(format: "%@: %d units, %.1f KB/s on the cable, longest queue %d ms, most in flight %d bytes, echo path %.1f dB",
+                         m.formato, m.tramas, Double(m.bytes) / 1024 / max(m.segundos, 0.001), m.colaMax, m.enVueloMax, m.acoplo))
+            return empezo ? 0 : 3
+        default:
+            print("usage: --cli devices | run --port P [--meeting W] [--mic W] [--flat] [--adpcm] [--wait-call] [--seconds N] [--copy W] [-v] | mix | render DIR")
+            return 64
+        }
+    }
+}

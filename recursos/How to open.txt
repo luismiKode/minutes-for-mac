@@ -1,0 +1,9 @@
+Minutes for Mac
+
+1. Drag Minutes for Mac onto Applications, then open it from there.
+2. Your Mac will say it can't check the app. Close that message.
+3. Open System Settings > Privacy & Security, scroll down to Security and click Open Anyway.
+   The button is there for about an hour after you try to open the app.
+4. Click Open Anyway again and enter your Mac password. You only do this once.
+
+You need a Kode with Minutes installed (apps.kode.diy) and a USB cable.
