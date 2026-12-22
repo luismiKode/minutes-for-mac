@@ -50,6 +50,10 @@ final class Puerto {
     var avisos = [String]()
     private var lineas = [String]()
     var eco = false
+    /// Queda por llegar el final de un file_get que se dejó a medias: hasta entonces la consola no es de nadie más.
+    var sobra = false
+    /// Las respuestas que han llegado, para quien lee un fichero entero.
+    func tomar() -> [String] { defer { lineas.removeAll() }; return lineas }
 
     /// Los ajustes de un puerto recién abierto: los de un puerto serie, o los de un pseudoterminal (el de las pruebas).
     private static func nuevo(_ t: termios) -> Bool {
@@ -135,8 +139,13 @@ final class Puerto {
 
     /// Una orden de consola y su respuesta.
     func orden(_ s: String, espera: Double = 1.5) -> Respuesta {
-        lineas.removeAll()
         guard vivo, esNuestro() else { return .nada }
+        if sobra {
+            let t = Date()
+            while vivo && sobra && Date().timeIntervalSince(t) < espera { leer(20); if tomar().contains(where: { $0.hasPrefix(">ok") || $0.hasPrefix(">err") }) { sobra = false } }
+            if sobra { return .nada }
+        }
+        lineas.removeAll()
         escribir(Array((s + "\n").utf8))
         let fin = Date().addingTimeInterval(espera)
         var datos = [String]()

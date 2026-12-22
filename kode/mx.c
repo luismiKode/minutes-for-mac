@@ -15,6 +15,7 @@
 
 #include "grab.h"
 #include "lib.h"
+#include "saca.h"
 #endif
 
 #define ANILLO MX_ANILLO
@@ -434,6 +435,10 @@ static kode_status_t fn_stop(const kode_value_t * const arg)
     return KODE_OK;
 }
 
+static kode_status_t fn_lista(const kode_value_t * const arg)  { (void)arg; return saca_pedir_lista() ? KODE_OK : KODE_ERROR; }
+static kode_status_t fn_trozo(const kode_value_t * const arg)  { return ((arg != NULL) && saca_pedir_trozo(arg->s)) ? KODE_OK : KODE_ERROR; }
+static kode_status_t fn_nombre(const kode_value_t * const arg) { return ((arg != NULL) && saca_pedir_nombre(arg->s)) ? KODE_OK : KODE_ERROR; }
+
 /* El SDK rechaza la tabla entera si una sola descripción pasa de KODE_ROW_DESC_MAX, y entonces el Mac no encuentra Minutes: que no compile. */
 #define DESC(s) (&(s)[0U * sizeof(char[(sizeof(s) - 1U <= KODE_ROW_DESC_MAX) ? 1 : -1])])
 
@@ -443,6 +448,9 @@ static const kode_function_t FUNCIONES[] = {
     { .name = "mx_pcm", .arg = KODE_TYPE_STRING, .run = fn_pcm, .desc = DESC("Mac audio, PCM frames: start, call, switch") },
     { .name = "mx", .arg = KODE_TYPE_STRING, .run = fn_linea, .desc = DESC("Mac stream: 2 hex seq + base64 of 128 bytes") },
     { .name = "mx_stop", .arg = KODE_TYPE_NONE, .run = fn_stop, .desc = DESC("stop recording") },
+    { .name = "mx_list", .arg = KODE_TYPE_NONE, .run = fn_lista, .desc = DESC("list the recordings") },
+    { .name = "mx_get", .arg = KODE_TYPE_STRING, .run = fn_trozo, .desc = DESC("read a recording: file, offset") },
+    { .name = "mx_name", .arg = KODE_TYPE_STRING, .run = fn_nombre, .desc = DESC("name a recording that has none: id, name") },
 };
 
 void mx_iniciar(void)

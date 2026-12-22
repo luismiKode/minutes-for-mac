@@ -28,10 +28,10 @@ enum Dibujos {
 enum Laminas {
     static func dibujar(en carpeta: String) -> Int32 {
         try? FileManager.default.createDirectory(atPath: carpeta, withIntermediateDirectories: true)
-        let k1 = KodeUsb(puerto: "/dev/cu.usbmodem1", serie: "E8:F6:0A:00:6B:0F"), k2 = KodeUsb(puerto: "/dev/cu.usbmodem2", serie: "E8:F6:0A:00:21:C4")
+        let k1 = KodeUsb(puerto: "/dev/cu.usbmodem1", serie: "00:00:00:00:00:01"), k2 = KodeUsb(puerto: "/dev/cu.usbmodem2", serie: "E8:F6:0A:00:21:C4")
         func modelo(_ f: (Modelo) -> Void = { _ in }, _ g: (inout Estado) -> Void) -> Modelo {
             let m = Modelo(deVerdad: false)
-            m.hecho = true; m.conMicro = true; m.micUid = nil; m.escuchar = true; m.copia = false; m.carpeta = nil; m.kode = nil; m.audioOk = false; m.nombreMic = "AirPods Pro"; m.micPermiso = .si
+            m.hecho = true; m.conMicro = true; m.micUid = nil; m.escuchar = true; m.copia = false; m.carpeta = nil; m.kode = nil; m.bajar = true; m.catalogar = true; m.hayAgente = true; m.biblioteca = "/nada/Minutes"; m.audioOk = false; m.nombreMic = "AirPods Pro"; m.micPermiso = .si
             var e = Estado(); e.kodes = [k1]; e.kode = .listo
             g(&e); m.estado = e; f(m)
             return m
@@ -50,6 +50,8 @@ enum Laminas {
         panel("10-silent-meeting", modelo { $0.grabando = .conMac; $0.ms = 21_000; $0.tu = 0.5; $0.reunionMuda = true })
         panel("11-card-full", modelo { $0.aviso = .tarjetaLlena; $0.ms = 5_754_000 })
         panel("12-not-set-up", modelo({ $0.hecho = false }) { _ in })
+        panel("13-copying", modelo { $0.bajada = Bajada(hechas: 1, total: 3, parte: 0.4) })
+        panel("14-naming", modelo { $0.catalogando = true })
         func bien(_ n: String, _ p: Int, _ m: Modelo) { v.append(("welcome-" + n, AnyView(Bienvenida(m: m, paso: p)))) }
         bien("1-kode", 0, modelo { $0.kode = .otraApp })
         bien("2-mic", 1, modelo({ $0.micPermiso = .sinPedir }) { _ in })

@@ -22,6 +22,8 @@ struct Ajustes: Equatable {
     var microUid: String?
     var escuchar = true          // al pulsar el botón azul, el audio del Mac
     var kode: String?
+    var biblioteca: URL?         // dónde se copian las grabaciones; nil: no se copian
+    var catalogar = false        // el agente
     var permitido = true         // la bienvenida está hecha y hay permiso: sin eso no se contesta al Kode
 }
 
@@ -36,6 +38,9 @@ struct Estado: Equatable {
     var quitaEco = false
     var adpcm = false
     var aviso: Aviso?
+    var bajada: Bajada?          // copiando grabaciones al Mac
+    var catalogando = false
+    var sinSitio = false         // al Mac no le cabe la siguiente
 }
 
 struct Medidas { var tramas = 0, bytes = 0, colaMax = 0, enVueloMax = 0, segundos = 0.0; var acoplo: Float = 0; var formato = "" }
@@ -61,6 +66,11 @@ final class Motor {
     private var faseKode = "idle", faseMs = 0, faseT = Date()
     private var llamado = false
     private var dormido = false, muerto = false
+    private let descarga = Descarga(), catalogo = Catalogo()
+    private var biblio: Biblioteca?, menu: Bool?, hayNombres = false, miraCatalogo = false, catalogando = false
+    /// Pruebas: las herramientas del agente.
+    var herramientas: () -> Herramientas? = { Herramientas.buscar() }
+    var copiaAcabada: Bool { l.lock(); defer { l.unlock() }; return descarga.ociosa && menu != nil && !miraCatalogo && !hayNombres && !catalogo.ocupado }
 
     func pedir(_ p: Pedido) { l.lock(); pedidos.append(p); l.unlock() }
     func poner(_ a: Ajustes) { l.lock(); ajustes = a; l.unlock() }
@@ -70,6 +80,11 @@ final class Motor {
     private var durmiendo: Bool { l.lock(); defer { l.unlock() }; return dormido }
 
     func empezar() {
+        descarga.registro = { [weak self] in self?.log($0) }
+        descarga.alAcabar = { [weak self] in self?.miraCatalogo = true }
+        catalogo.registro = { [weak self] in self?.log($0) }
+        catalogo.alNombrar = { [weak self] in guard let yo = self else { return }; yo.l.lock(); yo.hayNombres = true; yo.l.unlock() }
+        catalogo.alCambiar = { [weak self] v in guard let yo = self else { return }; yo.l.lock(); yo.catalogando = v; yo.l.unlock() }
         let h = Thread { [weak self] in while let yo = self, !yo.muerto { autoreleasepool { yo.vuelta() } } }
         h.qualityOfService = .userInitiated
         h.name = "minutes.kode"
@@ -93,6 +108,7 @@ final class Motor {
             p.leer(60)
             atender()
             if !p.vivo { soltar(p.cedido ? .enUso : .mirando) }
+            else if p.sobra { if p.tomar().contains(where: { $0.hasPrefix(">ok") || $0.hasPrefix(">err") }) { p.sobra = false; descarga.revisar() } }
             else if e.kode != .listo && Date().timeIntervalSince(tSonda) > 12 { sondear() }
             else if e.kode == .listo && Date().timeIntervalSince(tSonda) > 20 { sondear() }      // y de paso, el Kode sabe que seguimos aquí
         } else { usleep(100_000) }
@@ -111,12 +127,48 @@ final class Motor {
             let a = aj
             if a.escuchar && a.permitido { log("el Kode llama"); grabar("call") } else if a.escuchar { e.aviso = .faltaPermiso }
         }
+        copiar()
         publicar()
     }
+
+    // MARK: Las grabaciones, al Mac
+
+    /// Con el Kode en reposo y nada pedido. Cada rato dura como mucho unas décimas: el botón azul espera 3 s.
+    private func copiar() {
+        let a = aj
+        if biblio?.raiz != a.biblioteca { biblio = a.biblioteca.flatMap { Biblioteca($0) }; miraCatalogo = biblio != nil; descarga.olvidar(); if menu != nil { descarga.revisar() } }
+        l.lock(); let hn = hayNombres; hayNombres = false; e.catalogando = catalogando; l.unlock()
+        e.bajada = descarga.avance
+        guard let b = biblio else { return }
+        if miraCatalogo { miraCatalogo = false; catalogo.mirar(b, a.catalogar ? herramientas() : nil) }
+        guard let p = puerto, p.vivo, e.grabando == .no, faseKode == "idle", e.kode == .listo || e.kode == .otraApp, !p.sobra else { return }
+        if menu == nil {
+            guard Date().timeIntervalSince(tMenu) > 15 else { return }
+            tMenu = Date()
+            if e.kode == .listo { menu = false } else if case .ok = p.orden("app_list", espera: 4) { menu = true } else { return }     // otra app: no es nuestra
+            descarga.revisar()
+        }
+        if hn { descarga.hayNombres(b) }
+        let sitio = (try? b.raiz.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
+        e.sinSitio = !descarga.ociosa && sitio < 600_000_000
+        if e.sinSitio { return }
+        let t0 = Date(), m = menu!
+        while !descarga.ociosa && p.vivo {
+            let antes = descarga.bytes
+            descarga.paso(p, menu: m, b) { [self] in
+                e.bajada = descarga.avance; publicar()
+                l.lock(); defer { l.unlock() }
+                return p.vivo && p.avisos.isEmpty && pedidos.isEmpty && (m || Date().timeIntervalSince(t0) < 0.4)
+            }
+            if descarga.bytes == antes || !p.avisos.isEmpty || Date().timeIntervalSince(t0) > 0.4 { break }
+        }
+    }
+    private var tMenu = Date.distantPast
 
     private func soltar(_ k: ConKode) {
         puerto?.cerrar(); puerto = nil
         e.kode = k
+        menu = nil; tMenu = .distantPast; descarga.olvidar()
         tAbrir = Date().addingTimeInterval(k == .enUso ? 3 : 0.5)
         if e.grabando == .conMicro { e.grabando = .no }
     }
@@ -155,21 +207,30 @@ final class Motor {
         case .err:
             if case .ok(let f) = p.orden("function_list", espera: 3), f.contains(where: { $0.contains("\"mx_start\"") }) { e.kode = .viejo }
             else { e.kode = .otraApp }
-        case .nada: if p.vivo { e.kode = .sinRespuesta }
+        case .nada:
+            guard p.vivo else { break }
+            // kodeOS 0.1.6 se queda mudo una de cada dos veces que se abre el puerto, y reabrirlo lo cura. Si no es eso, sin prisa.
+            mudas += 1
+            if mudas % 4 != 0 { soltar(mudas < 4 ? .mirando : .sinRespuesta); return }
+            e.kode = .sinRespuesta
         }
+        if e.kode != .sinRespuesta { mudas = 0 }
         atender()
     }
+
+    private var mudas = 0
 
     private func atender() {
         guard let p = puerto else { return }
         for a in p.avisos {
             let t = a.split(separator: " ")
             switch t.first {
-            case "hello": tSonda = .distantPast; e.kode = .mirando
+            case "hello": tSonda = .distantPast; e.kode = .mirando; menu = nil; descarga.olvidar(); p.sobra = false
             case "call": llamado = true
             case "rec" where t.count >= 3:
                 faseKode = String(t[1]); faseMs = Int(t[2]) ?? 0; faseT = Date()
                 if faseKode == "idle" {
+                    if e.grabando != .no && menu != nil { descarga.revisar() }          // hay una nueva
                     e.grabando = .no
                     if let v = e.aviso, [.sigueEnKode, .desenchufadoSigue, .dormido, .faltaPermiso].contains(v) { e.aviso = nil }     // ya no sigue: acabó
                 } else { e.grabando = .conMicro; e.ms = faseMs; if e.aviso != .sigueEnKode && e.aviso != .dormido && e.aviso != .faltaPermiso { e.aviso = nil } }
@@ -185,6 +246,8 @@ final class Motor {
 
     private func grabar(_ modo: String) {
         guard usb != nil else { return }
+        catalogo.pausa(true)
+        defer { catalogo.pausa(false); miraCatalogo = true; if menu != nil { descarga.revisar() } }
         e.aviso = nil
         if modo != "call" { e.grabando = .abriendo; e.ms = 0; publicar() }
         if puerto == nil, let u = usb { abrir(u, forzar: modo != "call") }
@@ -220,6 +283,10 @@ final class Motor {
     /// Solo si la persona ha pulsado Record y el Kode está en su menú.
     private func abrirMinutes() -> Bool {
         guard let p = puerto else { falla(.noContesta); return false }
+        if p.sobra {                                       // estaba dando un fichero entero: se espera a que lo suelte
+            let t = Date()
+            while p.vivo && p.sobra && Date().timeIntervalSince(t) < 120 { p.leer(50); if p.tomar().contains(where: { $0.hasPrefix(">ok") || $0.hasPrefix(">err") }) { p.sobra = false } }
+        }
         guard case .ok(let apps) = p.orden("app_list", espera: 6) else { falla(.noDisponible); return false }
         guard apps.contains(where: { $0.contains("name=\"acta\"") }) else { falla(.sinMinutes); return false }
         log("abriendo Minutes en el Kode")

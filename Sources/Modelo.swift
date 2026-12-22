@@ -32,6 +32,10 @@ final class Modelo: ObservableObject {
     @Published var carpeta: Data? { didSet { guardar("carpeta", carpeta) } }
     @Published var hecho: Bool { didSet { guardar("bienvenida", hecho) } }
     @Published var audioOk: Bool { didSet { guardar("audioOk", audioOk) } }
+    @Published var bajar: Bool { didSet { guardar("bajar", bajar) } }
+    @Published var catalogar: Bool { didSet { guardar("catalogar", catalogar) } }
+    @Published var biblioteca: String { didSet { guardar("biblioteca", biblioteca) } }
+    @Published var hayAgente = false
     var avisado: Bool { didSet { guardar("avisado", avisado) } }
 
     let motor = Motor()
@@ -42,10 +46,11 @@ final class Modelo: ObservableObject {
     init(deVerdad: Bool = true) {
         self.deVerdad = deVerdad
         let d = UserDefaults.standard
-        d.register(defaults: ["conMicro": true, "escuchar": true])
+        d.register(defaults: ["conMicro": true, "escuchar": true, "bajar": true, "catalogar": false, "biblioteca": NSHomeDirectory() + "/Documents/Minutes"])
         conMicro = d.bool(forKey: "conMicro"); micUid = d.string(forKey: "micUid"); escuchar = d.bool(forKey: "escuchar")
         kode = d.string(forKey: "kode"); copia = d.bool(forKey: "copia"); carpeta = d.data(forKey: "carpeta")
         hecho = d.bool(forKey: "bienvenida"); audioOk = d.bool(forKey: "audioOk"); avisado = d.bool(forKey: "avisado")
+        bajar = d.bool(forKey: "bajar"); catalogar = d.bool(forKey: "catalogar"); biblioteca = d.string(forKey: "biblioteca") ?? ""
     }
 
     private func guardar(_ k: String, _ v: Any?) {
@@ -62,7 +67,7 @@ final class Modelo: ObservableObject {
     }
 
     private func pasarAjustes() {
-        motor.poner(Ajustes(conMicro: conMicro, microUid: micUid, escuchar: escuchar, kode: kode, permitido: hecho && (!conMicro || micPermiso == .si)))
+        motor.poner(Ajustes(conMicro: conMicro, microUid: micUid, escuchar: escuchar, kode: kode, biblioteca: hecho && bajar && !biblioteca.isEmpty ? URL(fileURLWithPath: biblioteca, isDirectory: true) : nil, catalogar: catalogar, permitido: hecho && (!conMicro || micPermiso == .si)))
         let datos = copia ? carpeta : nil
         motor.carpetaCopia = { datos.flatMap { Modelo.abrirCopia($0) } }
     }
@@ -101,6 +106,7 @@ final class Modelo: ObservableObject {
         alInicio = SMAppService.mainApp.status == .enabled
         inicioPendiente = SMAppService.mainApp.status == .requiresApproval
         entradas = Dispositivos.entradas()
+        hayAgente = Herramientas.buscar() != nil
         nombreMic = Microfono.cual(micUid).flatMap { Dispositivos.nombre($0) } ?? "None"
         pasarAjustes()
     }
@@ -156,6 +162,26 @@ final class Modelo: ObservableObject {
         carpeta = (try? u.bookmarkData(options: .withSecurityScope)) ?? (try? u.bookmarkData())
         copia = carpeta != nil
     }
+    func elegirBiblioteca() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
+        p.prompt = "Keep recordings here"
+        p.message = "Choose a folder for the recordings on your Kode."
+        p.directoryURL = URL(fileURLWithPath: biblioteca)
+        NSApp.activate(ignoringOtherApps: true)
+        if p.runModal() == .OK, let u = p.url { biblioteca = u.path }
+    }
+    var pagina: URL { URL(fileURLWithPath: biblioteca).appendingPathComponent(Pagina.nombre) }
+    var hayPagina: Bool { bajar && FileManager.default.fileExists(atPath: pagina.path) }
+    func verPagina() { NSWorkspace.shared.open(pagina) }
+
+    /// Lo que está pasando con las grabaciones, en una línea; nil si nada.
+    var frasePagina: String? {
+        if estado.sinSitio { return "Not enough space on this Mac to copy your recordings." }
+        if let b = estado.bajada { return b.total > 1 ? "Copying recordings: \(min(b.hechas + 1, b.total)) of \(b.total)" : "Copying a recording" }
+        return estado.catalogando ? "Naming your recordings" : nil
+    }
+
     var nombreCarpeta: String { carpeta.flatMap { Modelo.url($0)?.lastPathComponent } ?? "Choose…" }
     nonisolated private static func url(_ d: Data) -> URL? {
         var viejo = false

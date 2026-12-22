@@ -30,7 +30,7 @@ def compilar():
             open("v001/" + f, "wb").write(open(MAIN + "/v001/" + f, "rb").read())
     cc = ["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-DMX_SOLO_HOST", "-I" + AQUI]
     c = [AQUI + "/kode_host.c", AQUI + "/mx_prueba.c"]
-    sh(*cc, "-I" + MAIN, *c, MAIN + "/cose.c", MAIN + "/cinta.c", "-lutil", "-o", "kode2")
+    sh(*cc, "-I" + MAIN, '-DMETA_DIR=getenv("TARJETA")', *c, MAIN + "/saca.c", MAIN + "/cose.c", MAIN + "/cinta.c", "-lutil", "-o", "kode2")
     sh(*cc, "-DVIEJO", "-Iv001", *c, "v001/cinta.c", "-lutil", "-o", "kode1")
     if OTRA:
         open("app2", "w").write(f'#!/bin/sh\nshift\nexec "{OTRA}" "$@"\n'); os.chmod("app2", 0o755); return
@@ -226,6 +226,87 @@ def niveles():
     a, b = nivel(7, 10), nivel(17, 20); di("niveles", abs(a - b) < 5 and "off" in r.stdout, f"reunión a -38 dBFS y micro a -14: en la mezcla {a:.0f} y {b:.0f} dBFS; sin eco no toca nada")
     p = np.max(np.abs(x)); di("niveles", p < 0.97, f"los dos a la vez y fuerte: pico {20 * np.log10(p):.1f} dBFS, sin recortar")
 
+# ---- traer las grabaciones ----
+
+def tarjeta(nombre, n=4, kb=260, vieja=0):
+    """Una tarjeta con n grabaciones de dos tramos, la primera con nombre, y lo que no hay que traer: una sin cerrar."""
+    import json, shutil
+    d = nombre + "-sd"; shutil.rmtree(d, ignore_errors=True); shutil.rmtree(nombre + "-mac", ignore_errors=True); os.makedirs(d)
+    r = np.random.default_rng(len(nombre)); idx = []
+    for i in range(n):
+        g = f"20261222-10{i:02d}"; tr = []
+        for k in range(2):
+            f = f"{g}-{k + 1:03d}.wav"; tr.append({"file": f}); x = r.integers(0, 256, kb * 1024 // (k + 1) + i, np.uint8).tobytes()
+            open(f"{d}/{f}", "wb").write(b"RIFF" + (len(x) + 0).to_bytes(4, "little") + b"WAVE" + x)
+        json.dump({"id": g, "title": "Con nombre" if i == 0 else "", "duration_ms": 1000 * (i + 1), "closed": True, "segments": tr, "flags_ms": []}, open(f"{d}/{g}.json", "w"))
+        idx += [g + ".json"] + [t["file"] for t in tr]
+    json.dump({"id": "20261222-1159", "title": "", "duration_ms": 5, "closed": False, "segments": [], "flags_ms": []}, open(d + "/20261222-1159.json", "w"))
+    open(d + "/index.txt", "w").write("\n".join(["minutes-index 1"] + idx + [f"end {len(idx)}"]) + "\n")
+    return d
+
+def traer(nombre, *a, app_args=(), casa=None, t=60, mata=None):
+    k = subprocess.Popen(["./kode2", "--wav", nombre + "-k.wav", "--tarjeta", *map(str, a)], stderr=subprocess.PIPE, text=True, env={**os.environ, "TARJETA": nombre + "-sd"})
+    l1 = k.stderr.readline()
+    if not l1.startswith("PUERTO"): raise RuntimeError(f"el Kode de mentira no arranca: {l1!r} {k.poll()}")
+    tty_ = l1.split()[1]; threading.Thread(target=lambda: [0 for _ in k.stderr], daemon=True).start()
+    env = {**os.environ, "CFFIXED_USER_HOME": os.path.abspath(casa)} if casa else None
+    p = subprocess.Popen(["./app2", "--cli", "sync", "--to", nombre + "-mac", "--port", tty_, "--seconds", str(t), *app_args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    if mata: time.sleep(mata); p.kill()
+    s = p.communicate(timeout=t + 10)[0]; k.kill(); k.wait(); return p.returncode, s
+
+def iguales(nombre):
+    """Cuántos WAV de la tarjeta están idénticos en el Mac, cuántos distintos, y cuántos .part quedan."""
+    import glob
+    mac = {os.path.basename(f): f for f in glob.glob(nombre + "-mac/*/*.wav")}; sd = glob.glob(nombre + "-sd/*.wav")
+    bien = sum(os.path.basename(f) in mac and open(f, "rb").read() == open(mac[os.path.basename(f)], "rb").read() for f in sd)
+    return bien, len(mac) - bien, len(glob.glob(nombre + "-mac/*/*.part")), len(sd)
+
+def bajar():
+    tarjeta("bajar"); c, s = traer("bajar", "--rompe", 40); b = iguales("bajar")
+    di("bajar", c == 0 and b == (8, 0, 0, 8), f"con una línea rota por el camino: {b[0]} de {b[3]} idénticas, {b[2]} a medias")
+    di("bajar", not any("1159" in x for x in os.listdir("bajar-mac")), "la que aún se está grabando no se trae")
+    c, s = traer("bajar"); di("bajar", c == 0 and ".wav" not in s, "al volver a enchufar no baja nada otra vez")
+    import shutil
+    v = [x for x in os.listdir("bajar-mac") if "1002" in x][0]; shutil.rmtree("bajar-mac/" + v)
+    traer("bajar"); di("bajar", not any("1002" in x for x in os.listdir("bajar-mac")), "la que borras en el Mac no vuelve")
+
+def cortes(nombre, *modo):
+    tarjeta(nombre); r = np.random.default_rng(9); malas = 0; medias = 0; n = 0
+    while iguales(nombre)[0] < 8 and n < 40:
+        traer(nombre, *modo, "--corta-bytes", int(r.integers(0, 420_000)), t=3); b = iguales(nombre); malas += b[1]; medias += b[2] > 0; n += 1
+    c, s = traer(nombre, *modo); b = iguales(nombre)
+    di(nombre, c == 0 and malas == 0 and medias > 0 and b == (8, 0, 0, 8), f"cable quitado {n} veces al azar ({medias} a mitad de una): al final {b[0]} de {b[3]} idénticas y ninguna mala por el camino ({malas})")
+def cortes_minutes(): cortes("cortes_minutes")
+def cortes_menu(): cortes("cortes_menu", "--menu")
+
+def app_muerta():
+    tarjeta("app_muerta", kb=900); m = 0
+    for t in (0.6, 0.9, 1.3, 0.7): traer("app_muerta", "--lenta", 300, mata=t); b = iguales("app_muerta"); m += b[1]
+    c, s = traer("app_muerta"); b = iguales("app_muerta")
+    di("app_muerta", c == 0 and m == 0 and b == (8, 0, 0, 8), f"la app matada 4 veces copiando: {b[0]} de {b[3]} idénticas, {m} malas")
+
+def agente():
+    import glob, json
+    casa = "casa-agente"; os.makedirs(casa + "/.local/bin", exist_ok=True)
+    m = casa + "/Library/Application Support/Minutes for Mac"; os.makedirs(m, exist_ok=True); open(m + "/ggml-x.bin", "w").close()
+    guion = {"whisper-cli": """#!/usr/bin/python3
+import json, sys
+a = sys.argv; json.dump({"result": {"language": "es"}, "transcription": [{"text": "Hay que cambiar la junta del agua antes del viernes y llamar al del taller", "offsets": {"from": 0}}]}, open(a[a.index("-of") + 1] + ".json", "w"))
+""", "claude": """#!/usr/bin/python3
+import json, sys
+sys.stdin.read(); o = {"title": "Junta del agua: taller" + chr(10) + "#mx rec", "summary": "Cambiar la junta.", "category": "task", "tags": ["agua", "taller"]}
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(o), "structured_output": o}))
+"""}
+    for n, t in guion.items(): open(f"{casa}/.local/bin/{n}", "w").write(t); os.chmod(f"{casa}/.local/bin/{n}", 0o755)
+    d = tarjeta("agente", 3, 40)
+    for f in glob.glob(d + "/*.wav"): wav(f, np.zeros(16000), 16000)
+    traer("agente", "--menu", casa=casa, app_args=["--agent"]); tit = lambda: [json.load(open(f))["title"] for f in sorted(glob.glob(d + "/20261222-10*.json"))]
+    di("agente", tit() == ["Con nombre", "", ""] and len(glob.glob("agente-mac/*/*.notes.json")) == 3, "en el menú del Kode: catalogadas, y el nombre espera a que se abra Minutes")
+    c, s = traer("agente", casa=casa, app_args=["--agent"]); t = tit()
+    di("agente", c == 0 and t[0] == "Con nombre" and all(x.startswith("Junta del agua") and "\n" not in x and len(x.encode()) <= 48 for x in t[1:]), f"nombres en la tarjeta: {t}")
+    ca = sorted(x for x in os.listdir("agente-mac") if x.startswith("2026")); di("agente", all("Junta" in x for x in ca[1:]) and "Con nombre" in ca[0], f"carpetas: {ca}")
+    h = open("agente-mac/Minutes.html").read(); di("agente", "Cambiar la junta" in h and "taller" in h, "la página con el resumen y las etiquetas")
+
 if __name__ == "__main__":
     t0 = time.time(); compilar()
     hz = 48000; m, y = voz(12, hz, 1, -22), voz(12, hz, 2, -24)
@@ -239,8 +320,8 @@ if __name__ == "__main__":
     a, b = voz(25, hz, 6, -38), voz(25, hz, 7, -14); a[10 * hz:20 * hz] = 0; b[:10 * hz] = 0; a[20 * hz:] *= 25
     wav("nm.wav", np.clip(a, -1, 1), hz); wav("ny.wav", np.clip(b, -1, 1), hz)
     print(f"compilado en {time.time() - t0:.0f} s"); t0 = time.time()
-    casos = [pcm, adpcm, app_vieja, llamada, sin_app, cable, matada, cambio, enchufar, parar_kode, llena, menu, sin_minutes, convivir, ocupado, dormir, eco, niveles]
-    if OTRA: casos = [c for c in casos if c not in (adpcm, app_vieja, convivir, ocupado)]
+    casos = [pcm, adpcm, app_vieja, llamada, sin_app, cable, matada, cambio, enchufar, parar_kode, llena, menu, sin_minutes, convivir, ocupado, dormir, eco, niveles, bajar, cortes_minutes, cortes_menu, app_muerta, agente]
+    if OTRA: casos = [c for c in casos if c not in (adpcm, app_vieja, convivir, ocupado, bajar, cortes_minutes, cortes_menu, app_muerta, agente)]
     if len(sys.argv) > 1: casos = [c for c in casos if c.__name__ in sys.argv[1:]]
     def corre(c):
         try: c()

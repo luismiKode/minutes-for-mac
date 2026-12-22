@@ -134,6 +134,13 @@ struct Panel: View {
             Nota(titulo: "Update Minutes on your Kode", detalle: "This version records from here, but not with the Kode’s blue button, and it stops if you unplug it.")
         }
         botones
+        if m.estado.grabando == .no && (m.frasePagina != nil || m.hayPagina) {
+            Divider()
+            if let t = m.frasePagina {
+                HStack(spacing: 8) { if !m.estado.sinSitio { ProgressView().controlSize(.small) }; Text(t).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+            if m.hayPagina { Button("See my recordings", action: m.verPagina).buttonStyle(BotonSuave()) }
+        }
     }
 
     @ViewBuilder private var botones: some View {
@@ -198,10 +205,24 @@ struct VistaAjustes: View {
                 Toggle("Open at login", isOn: Binding(get: { m.alInicio }, set: { m.ponerInicio($0) }))
                 if m.inicioPendiente { Text("Turn it on in System Settings > General > Login Items.").font(.callout).foregroundStyle(.secondary) }
                 Toggle(isOn: Binding(get: { m.copia }, set: { if $0 && m.carpeta == nil { m.elegirCarpeta() } else { m.copia = $0 } })) {
-                    Text("Keep a copy on this Mac")
+                    Text("Also save what this Mac hears, as it records")
                     Text("About 115 MB per hour.")
                 }
                 if m.copia { LabeledContent("Folder") { Button(m.nombreCarpeta, action: m.elegirCarpeta) } }
+            }
+            Section {
+                Toggle(isOn: $m.bajar) {
+                    Text("Copy recordings to this Mac")
+                    Text("The new ones, every time you connect your Kode. They stay on the Kode too.")
+                }
+                if m.bajar {
+                    LabeledContent("Folder") { Button(URL(fileURLWithPath: m.biblioteca).lastPathComponent, action: m.elegirBiblioteca) }
+                    Toggle(isOn: $m.catalogar) {
+                        Text("Name and tag them with Claude")
+                        Text(m.hayAgente ? "Turned into text on this Mac. The text goes to Claude, the audio doesn’t. Names show up on your Kode." : "Needs Claude Code and whisper.cpp on this Mac.")
+                    }
+                    .disabled(!m.hayAgente && !m.catalogar)
+                }
             }
             Section("Permissions") {
                 permiso("Microphone", m.micPermiso == .si ? "Allowed" : (m.micPermiso == .no ? "Off" : "Not asked yet"), "Privacy_Microphone")
@@ -209,7 +230,7 @@ struct VistaAjustes: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 500)
+        .frame(width: 460, height: 680)
         .onAppear { m.mirarPermisos() }
     }
     private func permiso(_ n: String, _ v: String, _ panel: String) -> some View {
@@ -228,7 +249,7 @@ struct Bienvenida: View {
         VStack(spacing: 0) {
             ZStack {
                 switch paso {
-                case 0: pagina(nil, "Meetings, straight to your Kode", "Minutes records what your Mac plays and your microphone, and saves it on your Kode’s card. Nothing goes to the internet.") { kode }
+                case 0: pagina(nil, "Meetings, straight to your Kode", "Minutes records what your Mac plays and your microphone, and saves it on your Kode’s card. The audio never goes to the internet.") { kode }
                 case 1: pagina("mic.fill", "Your side", "Minutes needs your microphone so your voice is in the recording.") { micro }
                 case 2: pagina("speaker.wave.2.fill", "Their side", "Minutes needs this Mac’s sound to hear the others. It doesn’t change your volume or your headphones.") { sistema }
                 default: pagina("checkmark.circle.fill", "You’re set", "Connect your Kode, open Minutes on it and press the blue button. Minutes for Mac never starts recording by itself.") { final }

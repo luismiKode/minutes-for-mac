@@ -1,12 +1,12 @@
 # Minutes for Mac and Windows
 
-The computer companion for **Minutes**, the meeting recorder for the [Kode Dot](https://kode.diy). It records your online meetings on your Kode: what your computer plays, plus your microphone. It lives in the menu bar (Mac) or next to the clock (Windows) and works with any meeting app. Nothing goes to the internet.
+The computer companion for **Minutes**, the meeting recorder for the [Kode Dot](https://kode.diy). It records your online meetings on your Kode: what your computer plays, plus your microphone. It lives in the menu bar (Mac) or next to the clock (Windows) and works with any meeting app. On a Mac, it also copies the recordings from your Kode and can name them for you. Your audio never goes to the internet.
 
 <img src="imagenes/recording.png" width="300" alt="The Mac panel while a meeting is recording"> <img src="imagenes/recording-windows.png" width="300" alt="The Windows panel while a meeting is recording">
 
 | | Download | State |
 |---|---|---|
-| **Mac** | [DMG](../../releases/tag/v1.0-beta.1) | Beta. Tried on one Mac with Apple silicon, never on an Intel Mac |
+| **Mac** | [DMG](../../releases/tag/v1.1-beta.1) | Beta. Tried on one Mac with Apple silicon, never on an Intel Mac |
 | **Windows** | [EXE](../../releases/tag/windows-v0.1-beta.1) | **Untested beta.** Never tried with a real Kode or in a real meeting |
 
 Make a short test recording before you rely on either. If something fails, or if it works, [tell us](../../issues). Everything here is open source: read it, fix it and send a pull request.
@@ -59,7 +59,7 @@ dotnet publish windows/App -c Release -o out
 
 ## Install
 
-Download the [DMG](../../releases/tag/v1.0-beta.1). This version isn't notarized by Apple yet, so your Mac blocks it once:
+Download the [DMG](../../releases/tag/v1.1-beta.1). This version isn't notarized by Apple yet, so your Mac blocks it once:
 
 1. Open the DMG and drag Minutes for Mac onto Applications. Open it from there and close the warning.
 2. Go to System Settings > Privacy & Security, scroll down to Security and click **Open Anyway**. The button is there for about an hour after you try to open the app.
@@ -78,12 +78,32 @@ The app then asks for two permissions: your microphone, and recording the audio 
 
 Minutes for Mac shares the USB port. When another tool opens it, the app lets go and comes back later. During a recording it keeps the port to itself.
 
+## Your recordings, on your Mac
+
+New in 1.1. Connect the Kode and the recordings your Mac doesn't have yet are copied to `Documents/Minutes`, one folder each. You can change the folder or turn this off in Settings.
+
+- It works from the Kode's menu or with Minutes open. It waits while you record.
+- Unplug whenever you like. The next time, it carries on from where it stopped.
+- Nothing is deleted on either side. A recording you delete from your Mac isn't copied again.
+
+### Names and tags with Claude
+
+Off until you turn on **Name and tag them with Claude** in Settings. Each recording gets a title, a short summary and tags, and `Minutes.html` in the same folder lets you search and play them all. If a recording has no name on the Kode, the title goes there too, the next time you open Minutes on it with the cable connected. That last part needs **Minutes 0.0.6 or later**. Names you wrote yourself are never changed.
+
+It needs three things on your Mac:
+
+1. [Claude Code](https://claude.com/claude-code), signed in. It uses your own account and its limits.
+2. whisper.cpp: `brew install whisper-cpp`.
+3. A [whisper.cpp model](https://huggingface.co/ggerganov/whisper.cpp), such as `ggml-small-q5_1.bin`, in `~/Library/Application Support/Minutes for Mac/`.
+
+The recording is turned into text on your Mac. **The text is sent to Claude, the audio isn't.** Ask the people in the meeting before you turn it on.
+
 ## Build it
 
 You need Apple's command line tools (`xcode-select --install`).
 
 - `./build.sh` makes the app and the DMG in `build/`. It signs with a Developer ID certificate if there is one, and notarizes if `NOTARY_PROFILE` is set.
-- `python3 pruebas/probar.py` tests the app against a fake Kode in under a minute, with no sound and no permissions. It needs `numpy` and `scipy`.
+- `python3 pruebas/probar.py` tests the app against a fake Kode in about a minute, unplugging it halfway through copies too, with no sound and no permissions. It needs `numpy` and `scipy`.
 
 `Sources/` is the app. `kode/` is a copy of the parts of Minutes that talk to the Mac, for the tests. Comments in the code are in Spanish.
 

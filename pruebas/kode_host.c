@@ -8,6 +8,9 @@
  *   --sin-minutes          en el menú y sin Minutes instalada         --dura N    acaba a los N ms
  *   --serie                 el puerto, con los ajustes con los que macOS abre un puerto serie (no los de un pseudoterminal)
  *   --espera               al acabar la grabación, sale
+ *   --tarjeta               hay grabaciones en $TARJETA: con Minutes abierta las da saca.c, el de verdad; en el menú, un file_get imitado
+ *   --corta-bytes N         el cable se va tras N bytes de grabaciones     --rompe N   la línea N sale con un byte cambiado
+ *   --lenta US              espera por línea de datos
  * Con -DVIEJO se compila contra el mx.c de Minutes 0.0.1.
  */
 #include <errno.h>
@@ -25,6 +28,8 @@
 #include "mx.h"
 #ifndef VIEJO
 #include "cose.h"
+#include "saca.h"
+#include "meta.h"
 #endif
 
 static int      amo = -1;
@@ -38,6 +43,20 @@ static void manda(const char * t)
         const ssize_t k = write(amo, t, n);
         if (k > 0) { t += k; n -= (size_t)k; } else if (errno == EAGAIN) { usleep(200); } else { return; }
     }
+}
+
+/* Lo que sale de la tarjeta, con sus percances. */
+static bool     tarjeta;
+static long     corta_bytes = -1, dados; static int rompe = -1, n_linea, lenta;
+__attribute__((unused)) static void datos(const char * t)
+{
+    static char c[1400];
+    snprintf(c, sizeof c, "%s", t);
+    if (++n_linea == rompe) { c[strlen(c) - 9U] ^= 1; }
+    if (lenta > 0) { usleep((useconds_t)lenta); }
+    if (corta_bytes >= 0 && dados >= corta_bytes && amo >= 0) { fprintf(stderr, "CORTA tras %ld bytes\n", dados); manda("#mx d 0"); close(amo); amo = -1; }
+    dados += (long)(strlen(c) * 3U / 4U);
+    manda(c);
 }
 
 static bool     crudo, dentro = true, hay_minutes = true, vivo = true;
@@ -152,6 +171,50 @@ static void sesion(const char * parar)
 #endif
 }
 
+#ifndef VIEJO
+static bool libre(void) { return !graba; }
+static void decir(const char * t) { if (strncmp(t, "#mx d ", 6) == 0) { datos(t); } else { manda(t); } }
+
+/* El file_get de kodeOS: base64 en registros de 162 bytes, el fichero entero y sin poder pararlo. */
+static bool file_get(const char * nombre)
+{
+    static const char L[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char r[300]; uint8_t b[162]; size_t n;
+    if (strncmp(nombre, "minutes/", 8) != 0) { return false; }
+    snprintf(r, sizeof r, "%s/%s", META_DIR, nombre + 8);
+    FILE * f = fopen(r, "rb"); if (f == NULL) { return false; }
+    fseek(f, 0, SEEK_END); const long tam = ftell(f); rewind(f);
+    if (tam == 0) { fclose(f); return false; }
+    snprintf(r, sizeof r, ">|file name=\"%s\" size=%ld medium=sd\r\n", nombre, tam); manda(r);
+    while (amo >= 0 && (n = fread(b, 1U, sizeof b, f)) > 0U) {
+        size_t k = 5U; memcpy(r, ">|d=", 4); k = 4U;
+        for (size_t i = 0U; i < n; i += 3U) {
+            const uint32_t v = ((uint32_t)b[i] << 16) | ((i + 1U < n ? (uint32_t)b[i + 1U] : 0U) << 8) | (i + 2U < n ? b[i + 2U] : 0U);
+            r[k++] = L[v >> 18]; r[k++] = L[(v >> 12) & 63U]; r[k++] = i + 1U < n ? L[(v >> 6) & 63U] : '='; r[k++] = i + 2U < n ? L[v & 63U] : '=';
+        }
+        memcpy(&r[k], "\r\n", 3); datos(r);
+    }
+    fclose(f);
+    return true;
+}
+
+/* Lo que hacen ui_ao.c y lib.c con un nombre propuesto. */
+static void nombrar(void)
+{
+    char id[META_ID_MAX], t[META_TITULO_MAX], r[300], tmp[310]; static char j[20000];
+    if (graba || !saca_nombre(id, sizeof id, t, sizeof t)) { return; }
+    saca_nombre_visto();
+    snprintf(r, sizeof r, "%s/%s.json", META_DIR, id); snprintf(tmp, sizeof tmp, "%s/%s.tmp", META_DIR, id);
+    FILE * f = fopen(r, "rb"); if (f == NULL) { saca_nombrada(id, "fail"); return; }
+    j[fread(j, 1U, sizeof j - 1U, f)] = 0; fclose(f);
+    char * p = strstr(j, "\"title\": \"\"");
+    if (p == NULL) { saca_nombrada(id, "has"); return; }
+    f = fopen(tmp, "wb"); fprintf(f, "%.*s\"title\": \"%s\"%s", (int)(p - j), j, t, p + 11); fclose(f); rename(tmp, r);
+    fprintf(stderr, "NOMBRE %s %s\n", id, t);
+    saca_nombrada(id, "ok");
+}
+#endif
+
 static void responde(const char * s) { manda(s); manda("\r\n\033[0mkode> "); }
 
 static void linea(char * l)
@@ -161,6 +224,16 @@ static void linea(char * l)
     if (a != NULL) { snprintf(arg, sizeof arg, "%s", a + 5); char * f = strrchr(arg, '"'); if (f) { *f = 0; } }
 #define FN(n) (dentro && strstr(l, "function name=\"" n "\"") == l)
     bool ok = true;
+    if (strcmp(l, "app_list") == 0 && dentro && tarjeta) { responde(">err code=4 msg=absent"); return; }
+#ifndef VIEJO
+    if (strstr(l, "file_get name=\"") == l) {
+        char n2[200]; snprintf(n2, sizeof n2, "%s", l + 15); char * f = strchr(n2, '"'); if (f) { *f = 0; }
+        responde(tarjeta && !dentro && file_get(n2) ? ">ok" : ">err code=5 msg=file_get"); return;
+    }
+    if (FN("mx_list")) { responde(tarjeta && saca_pedir_lista() ? ">ok" : ">err code=5 msg=mx_list"); return; }
+    if (FN("mx_get")) { responde(saca_pedir_trozo(arg) ? ">ok" : ">err code=5 msg=mx_get"); return; }
+    if (FN("mx_name")) { responde(saca_pedir_nombre(arg) ? ">ok" : ">err code=5 msg=mx_name"); return; }
+#endif
     if (strcmp(l, "app_list") == 0) {
         manda(">|name=\"paint\" version=\"00.00.03\" size_kb=900 category=\"tool\" display=\"Paint\"\r\n");
         if (hay_minutes) { manda(">|name=\"acta\" version=\"00.00.02\" size_kb=2100 category=\"tool\" display=\"Minutes\"\r\n"); }
@@ -205,7 +278,8 @@ int main(int n, char ** v)
 #define OP(s) (strcmp(v[i], s) == 0)
         if (OP("--wav")) { ruta = v[++i]; } else if (OP("--boton")) { boton = atoi(v[++i]); } else if (OP("--parar")) { parar = atoi(v[++i]); }
         else if (OP("--corta")) { corta = atoi(v[++i]); } else if (OP("--llena")) { llena = atoi(v[++i]); } else if (OP("--dura")) { dura = atoi(v[++i]); }
-        else if (OP("--espera")) { espera = true; } else if (OP("--serie")) { serie = true; } else if (OP("--menu")) { menu = true; } else if (OP("--sin-minutes")) { menu = true; hay_minutes = false; }
+        else if (OP("--tarjeta")) { tarjeta = true; } else if (OP("--corta-bytes")) { corta_bytes = atol(v[++i]); } else if (OP("--rompe")) { rompe = atoi(v[++i]); }
+        else if (OP("--lenta")) { lenta = atoi(v[++i]); } else if (OP("--espera")) { espera = true; } else if (OP("--serie")) { serie = true; } else if (OP("--menu")) { menu = true; } else if (OP("--sin-minutes")) { menu = true; hay_minutes = false; }
         else if (OP("--mic")) {
             FILE * f = fopen(v[++i], "rb"); if (f == NULL) { return 2; }
             fseek(f, 0, SEEK_END); n_mic = (size_t)ftell(f) / 2U; rewind(f);
@@ -223,7 +297,7 @@ int main(int n, char ** v)
     } else { close(esclavo); }
     mx_iniciar();
 #ifndef VIEJO
-    mx_decir = &manda;
+    mx_decir = &decir; saca_puede = &libre;
 #endif
     fprintf(stderr, "PUERTO %s\n", tty);
     const uint32_t t0 = ms();
@@ -256,6 +330,9 @@ int main(int n, char ** v)
             if (corta >= 0 && g >= (uint32_t)corta && amo >= 0) { fprintf(stderr, "CORTA %u ms\n", (unsigned)grabado()); close(amo); amo = -1; }
             sesion((parar >= 0 && g >= (uint32_t)parar) ? "stop" : ((llena >= 0 && g >= (uint32_t)llena) ? "full" : NULL));
         } else if (hubo && espera && !crudo) { const uint32_t t = ms(); static uint32_t tf; if (tf == 0U) { tf = t; } if ((t - tf) > 1500U) { break; } }
+#ifndef VIEJO
+        if (tarjeta && !crudo) { (void)saca_paso(); nombrar(); if (amo < 0 && !graba) { break; } }
+#endif
         if (k == 0) { usleep(1000); }
     }
     if (graba) { sesion("stop"); }

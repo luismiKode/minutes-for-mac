@@ -5,6 +5,8 @@
 //   "Minutes for Mac" --cli run --port <tty> [--meeting m.wav] [--mic y.wav] [--flat] [--adpcm] [--wait-call | --switch] [--seconds N] [--sleep N] [--copy c.wav] [-v]
 //   "Minutes for Mac" --cli mix --meeting m.wav --mic y.wav --copy c.wav [--flat]
 //   "Minutes for Mac" --cli render <carpeta>
+//   "Minutes for Mac" --cli sync --to <carpeta> [--port <tty>] [--agent] [--seconds N] [-v]
+//   "Minutes for Mac" --cli page <carpeta>
 // `run` sin WAV graba de verdad (y ahí macOS sí pregunta).
 
 import AppKit
@@ -40,6 +42,27 @@ enum Ordenes {
             return 0
         case "render":
             return MainActor.assumeIsolated { Laminas.dibujar(en: a.first ?? ".") }
+        case "page":
+            guard let b = a.first.flatMap({ Biblioteca(URL(fileURLWithPath: $0)) }) else { return 64 }
+            Pagina.escribir(b); return 0
+        case "sync":
+            guard let d = valor("--to") else { return 64 }
+            let motor = Motor(), t0 = Date(), seg = Double(valor("--seconds") ?? "") ?? 1e9
+            motor.puertoFijo = valor("--port"); motor.eco = a.contains("-v"); motor.registro = { print(String(format: "%6.2f ", Date().timeIntervalSince(t0)) + $0) }
+            motor.poner(Ajustes(escuchar: a.contains("--listen"), biblioteca: URL(fileURLWithPath: d), catalogar: a.contains("--agent"), permitido: a.contains("--listen")))
+            if reunion != nil || mic != nil { motor.fuentes = { mezclador() } }
+            var ult = Estado(); let l = NSLock()
+            motor.alCambiar = { e in l.lock(); defer { l.unlock() }
+                if e.kode != ult.kode { print("kode: \(e.kode)") }
+                if e.grabando != ult.grabando { print("recording: \(e.grabando)") }
+                ult = e }
+            signal(SIGINT) { _ in parada = true }; signal(SIGTERM) { _ in parada = true }
+            motor.empezar()
+            var quieta = 0
+            while !parada && Date().timeIntervalSince(t0) < seg { usleep(50_000); quieta = motor.copiaAcabada && !a.contains("--stay") ? quieta + 1 : 0; if quieta > 10 { break } }
+            let s = DispatchSemaphore(value: 0)
+            motor.pedir(.adios(s)); _ = s.wait(timeout: .now() + 3)
+            return quieta > 10 ? 0 : 3
         case "mix":
             let (m, acabada, cerrar) = mezclador()
             guard let c = copia() else { return 64 }
