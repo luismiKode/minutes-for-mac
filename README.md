@@ -1,10 +1,55 @@
-# Minutes for Mac
+# Minutes for Mac and Windows
 
-The Mac companion for **Minutes**, the meeting recorder for the [Kode Dot](https://kode.diy). It records your online meetings on your Kode: what your Mac plays, plus your microphone. It lives in the menu bar and works with any meeting app. Nothing goes to the internet.
+The computer companion for **Minutes**, the meeting recorder for the [Kode Dot](https://kode.diy). It records your online meetings on your Kode: what your computer plays, plus your microphone. It lives in the menu bar (Mac) or next to the clock (Windows) and works with any meeting app. Nothing goes to the internet.
 
-<img src="imagenes/recording.png" width="340" alt="The menu bar panel while a meeting is recording">
+<img src="imagenes/recording.png" width="300" alt="The Mac panel while a meeting is recording"> <img src="imagenes/recording-windows.png" width="300" alt="The Windows panel while a meeting is recording">
 
-> **Untested beta.** So far it has only been tried on one Mac with Apple silicon, never on an Intel Mac. Make a short test recording before you rely on it for a real meeting, and [open an issue](../../issues) if something fails.
+| | Download | State |
+|---|---|---|
+| **Mac** | [DMG](../../releases/tag/v1.0-beta.1) | Beta. Tried on one Mac with Apple silicon, never on an Intel Mac |
+| **Windows** | [EXE](../../releases/tag/windows-v0.1-beta.1) | **Untested beta.** Never tried with a real Kode or in a real meeting |
+
+Make a short test recording before you rely on either. If something fails, or if it works, [tell us](../../issues). Everything here is open source: read it, fix it and send a pull request.
+
+# Windows
+
+You need a 64-bit PC with Windows 11 (Windows 10 22H2 should work too, but nobody has tried it), a Kode Dot with **Minutes 0.0.5 or later** from the Kode marketplace ([app.kode.diy](https://app.kode.diy)), and a USB cable that carries data.
+
+1. Download `Minutes-for-Windows.exe` and put it somewhere it can stay. There is nothing to install.
+2. Open it. It isn't signed, so Windows may say it protected your PC: click **More info**, then **Run anyway**. If you'd rather not, build it yourself.
+3. Look for the pulse next to the clock. It may be behind the arrow.
+4. Connect the Kode, open Minutes on it and press its blue button, or click **Record meeting** on your PC. Tell everyone first.
+
+If you unplug the Kode, or the PC goes to sleep, the Kode keeps recording with its own mic, in the same recording. Your headphones keep their sound and volume. A Bluetooth headset's mic is left alone until your meeting uses it, unless it's the only mic there is.
+
+Windows lets only one program at a time use the Kode's USB port. To install apps on your Kode or use another tool, click **Release Kode** first.
+
+## What has been tested on Windows, and what hasn't
+
+| | |
+|---|---|
+| Recording engine, against a simulated Kode running Minutes' own code | Passed, on a Mac |
+| Builds, opens, draws every screen; port code against a simulated port | Passed, on Windows Server 2022 and 2025 |
+| Recording the microphone | Passed, with a virtual sound card |
+| Recording what the PC plays | **Never heard working.** The virtual card we have gives silence to every recorder, not only to this one |
+| A real Kode on a real USB port | **Never** |
+| A real meeting, Bluetooth headphones, sleep and wake | **Never** |
+
+The first things to check are that the meeting's audio is in the recording, and that a real Kode doesn't restart when the app connects. `windows/App/SerialPorts.cs` explains why it could.
+
+## Build it on Windows
+
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download). There are no other dependencies.
+
+```
+dotnet publish windows/App -c Release -o out
+```
+
+- `windows/Core` is the engine and the mixer, `windows/App` the Windows app, `windows/Cli` the engine alone, for the tests.
+- `"out\Minutes for Windows.exe" --cli test-port` checks the port code, and `--cli test-sound` the sound card. It plays a tone for 3 seconds, twice. On a real PC, this is the most useful test you can run for us.
+- On a Mac, `MINUTES_APP=out/minutes-cli python3 pruebas/probar.py` runs the engine against the simulated Kode. GitHub also tries on every push, when it has a Mac free.
+
+# Mac
 
 ## What you need
 
@@ -14,7 +59,7 @@ The Mac companion for **Minutes**, the meeting recorder for the [Kode Dot](https
 
 ## Install
 
-Download the DMG from [Releases](../../releases). This version isn't notarized by Apple yet, so your Mac blocks it once:
+Download the [DMG](../../releases/tag/v1.0-beta.1). This version isn't notarized by Apple yet, so your Mac blocks it once:
 
 1. Open the DMG and drag Minutes for Mac onto Applications. Open it from there and close the warning.
 2. Go to System Settings > Privacy & Security, scroll down to Security and click **Open Anyway**. The button is there for about an hour after you try to open the app.

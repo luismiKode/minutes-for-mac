@@ -1,0 +1,99 @@
+name: Windows
+on:
+  push:
+    paths: ["windows/**", "pruebas/**", "kode/**", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["windows/**", "pruebas/**", "kode/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  engine:
+    name: Engine against the fake Kode (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet publish windows/Cli -c Release -o out
+      - run: python3 -m venv v && v/bin/pip -q install numpy scipy
+      - run: MINUTES_APP=out/minutes-cli v/bin/python pruebas/probar.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: engine-wavs, path: "build/pruebas/*.wav", retention-days: 3 }
+  app:
+    name: App (${{ matrix.os }})
+    strategy: { fail-fast: false, matrix: { os: [windows-latest, windows-2022] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet publish windows/App -c Release -o out
+      - name: Port and USB
+        shell: bash
+        run: |
+          APP="out/Minutes for Windows.exe"
+          "$APP" --cli test-registry | cat; test ${PIPESTATUS[0]} = 0
+          "$APP" --cli test-port | cat; test ${PIPESTATUS[0]} = 0
+      - name: Screens
+        shell: bash
+        run: |
+          "out/Minutes for Windows.exe" --cli render screens | cat; test ${PIPESTATUS[0]} = 0
+      - name: Stays open
+        shell: pwsh
+        run: |
+          $p = Start-Process "out/Minutes for Windows.exe" -PassThru; Start-Sleep 12
+          if ($p.HasExited) { Get-WinEvent -LogName Application -MaxEvents 5 | Format-List Message; throw "it closed: $($p.ExitCode)" }
+          "memory: $([int]($p.WorkingSet64/1MB)) MB"
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = New-Object Drawing.Bitmap $b.Width,$b.Height
+          [Drawing.Graphics]::FromImage($m).CopyFromScreen(0,0,0,0,$m.Size); $m.Save("$pwd/screens/desktop.png")
+          Stop-Process $p
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "screens-${{ matrix.os }}", path: screens, retention-days: 7 }
+      - if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with: { name: Minutes-for-Windows, path: "out/Minutes for Windows.exe", retention-days: 30 }
+  sound:
+    name: Sound card (Windows, virtual)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet publish windows/App -c Release -o out
+      - name: Let desktop apps use the microphone
+        shell: pwsh
+        run: |
+          foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged') {
+            New-Item $k -Force | Out-Null; Set-ItemProperty $k Value Allow }
+      - name: Can another recorder hear this card?
+        shell: bash
+        run: |
+          pip install --quiet pyaudiowpatch numpy
+          python pruebas/otro_grabador.py "out/Minutes for Windows.exe" && r=0 || r=$?
+          if [ $r = 3 ]; then echo "MINUTES_NO_LOOPBACK=1" >> $GITHUB_ENV; echo "::warning::This card gives silence to every recorder: what the PC plays is NOT tested here"; elif [ $r != 0 ]; then exit $r; fi
+      - shell: bash
+        run: |
+          "out/Minutes for Windows.exe" --cli test-sound sound.wav | cat; test ${PIPESTATUS[0]} = 0
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: sound, path: "*sound.wav", retention-days: 3 }
+  cli-mac:
+    name: Engine for Mac, built on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet publish windows/Cli -c Release -r osx-arm64 --self-contained -p:PublishSingleFile=true -o cli
+      - uses: actions/upload-artifact@v4
+        with: { name: cli-mac, path: cli, retention-days: 3 }

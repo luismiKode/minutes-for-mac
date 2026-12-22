@@ -3,6 +3,7 @@
 mentira que lleva los mx.c y cose.c de verdad (kode_host.c), en un pseudoterminal. Unos 45 s. Necesita numpy y scipy.
 
   probar.py [caso...]     sin nada, todos. Compila lo que haga falta en ../build/pruebas
+  MINUTES_APP=<ruta> probar.py     lo mismo con otra app, la de Windows (windows/Cli), sin lo que solo es de la de Mac
 """
 import os, re, subprocess, sys, termios, threading, time, tty, wave
 import numpy as np
@@ -13,8 +14,13 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 MAC = os.path.dirname(AQUI)
 MAIN = os.path.join(MAC, "kode")          # copia de los fuentes de Minutes que hablan con el Mac
 B = os.path.join(MAC, "build", "pruebas")
+DONDE = os.getcwd()
 os.makedirs(os.path.join(B, "v001"), exist_ok=True)
 os.chdir(B)
+
+OTRA = os.environ.get("MINUTES_APP")
+if OTRA: OTRA = os.path.abspath(os.path.join(DONDE, OTRA))
+PALABRAS = {"Saved": "guardada", "Unplugged": "desenchufadoSigue", "StoppedOnKode": "paradaEnKode", "CardFull": "tarjetaLlena", "NoMinutes": "sinMinutes", "Asleep": "dormido", "KodeMic": "conMicro", ": Pc ": ": conMac "}
 
 def sh(*a): subprocess.run(a, check=True)
 
@@ -26,6 +32,8 @@ def compilar():
     c = [AQUI + "/kode_host.c", AQUI + "/mx_prueba.c"]
     sh(*cc, "-I" + MAIN, *c, MAIN + "/cose.c", MAIN + "/cinta.c", "-lutil", "-o", "kode2")
     sh(*cc, "-DVIEJO", "-Iv001", *c, "v001/cinta.c", "-lutil", "-o", "kode1")
+    if OTRA:
+        open("app2", "w").write(f'#!/bin/sh\nshift\nexec "{OTRA}" "$@"\n'); os.chmod("app2", 0o755); return
     sw = ["swiftc", "-swift-version", "5", "-target", os.uname().machine + "-apple-macos14.2", "-O"]
     if not os.path.exists("app1"): subprocess.run(sw + ["v001/main.swift", "-o", "app1"], check=True, stderr=subprocess.DEVNULL)
     fu = sorted(os.path.join(MAC, "Sources", f) for f in os.listdir(MAC + "/Sources"))
@@ -85,7 +93,10 @@ class Kode:
 def app(k, *a, exe="app2", t=45):
     c = ["./app2", "--cli", "run", "--port", k.tty] if exe == "app2" else ["./app1", "run", "--port", k.tty]
     r = subprocess.run(c + [str(x) for x in a], capture_output=True, text=True, timeout=t)
-    return r.stdout + r.stderr
+    s = r.stdout + r.stderr
+    if OTRA:
+        for k, v in PALABRAS.items(): s = s.replace(k, v)
+    return s
 
 fallos = []; salida = {}; cerrojo = threading.Lock()
 def di(caso, ok, txt):
@@ -229,6 +240,7 @@ if __name__ == "__main__":
     wav("nm.wav", np.clip(a, -1, 1), hz); wav("ny.wav", np.clip(b, -1, 1), hz)
     print(f"compilado en {time.time() - t0:.0f} s"); t0 = time.time()
     casos = [pcm, adpcm, app_vieja, llamada, sin_app, cable, matada, cambio, enchufar, parar_kode, llena, menu, sin_minutes, convivir, ocupado, dormir, eco, niveles]
+    if OTRA: casos = [c for c in casos if c not in (adpcm, app_vieja, convivir, ocupado)]
     if len(sys.argv) > 1: casos = [c for c in casos if c.__name__ in sys.argv[1:]]
     def corre(c):
         try: c()
