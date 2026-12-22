@@ -4,6 +4,8 @@ The Mac companion for **Minutes**, the meeting recorder for the [Kode Dot](https
 
 <img src="imagenes/recording.png" width="340" alt="The menu bar panel while a meeting is recording">
 
+> **Untested beta.** So far it has only been tried on one Mac with Apple silicon, never on an Intel Mac. Make a short test recording before you rely on it for a real meeting, and [open an issue](../../issues) if something fails.
+
 ## What you need
 
 - A Mac with macOS 14.2 or later, Apple silicon or Intel.
@@ -12,7 +14,7 @@ The Mac companion for **Minutes**, the meeting recorder for the [Kode Dot](https
 
 ## Install
 
-Download the DMG from [Releases](../../releases/latest). This version isn't notarized by Apple yet, so your Mac blocks it once:
+Download the DMG from [Releases](../../releases). This version isn't notarized by Apple yet, so your Mac blocks it once:
 
 1. Open the DMG and drag Minutes for Mac onto Applications. Open it from there and close the warning.
 2. Go to System Settings > Privacy & Security, scroll down to Security and click **Open Anyway**. The button is there for about an hour after you try to open the app.
