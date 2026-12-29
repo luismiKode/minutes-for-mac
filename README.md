@@ -84,6 +84,7 @@ New in 1.1. Connect the Kode and the recordings your Mac doesn't have yet are co
 
 - It works from the Kode's menu or with Minutes open. It waits while you record.
 - Unplug whenever you like. The next time, it carries on from where it stopped.
+- They are the untouched originals. Since **Minutes 0.0.8**, the Kode also turns down the rubbing and knocks of handling it, but only when you listen on the Kode. The text is made from the original too: in our test, Whisper understood it better than the cleaned-up version.
 - Nothing is deleted on either side. A recording you delete from your Mac isn't copied again.
 
 ### Names and tags with Claude
@@ -94,7 +95,16 @@ It needs three things on your Mac:
 
 1. [Claude Code](https://claude.com/claude-code), signed in. It uses your own account and its limits.
 2. whisper.cpp: `brew install whisper-cpp`.
-3. A [whisper.cpp model](https://huggingface.co/ggerganov/whisper.cpp), such as `ggml-small-q5_1.bin`, in `~/Library/Application Support/Minutes for Mac/`.
+3. A Whisper model in `~/Library/Application Support/Minutes for Mac/`. We recommend [`ggml-large-v3-turbo-q5_0.bin`](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) (574 MB). This puts it in place:
+
+```
+mkdir -p ~/Library/"Application Support/Minutes for Mac"
+curl -L -o ~/Library/"Application Support/Minutes for Mac"/ggml-large-v3-turbo-q5_0.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+```
+
+**Coming from `ggml-small-q5_1.bin`?** Move the small model out of that folder. With several models there, the app uses the last one in alphabetical order, and that would still be the small one.
+
+In a small test (one person, one sentence in Spanish, eight ways of holding the Kode), the large model got 19% of the words wrong and the small one 42%. The small model (190 MB) is still an option if your Mac is short of memory.
 
 The recording is turned into text on your Mac. **The text is sent to Claude, the audio isn't.** Ask the people in the meeting before you turn it on.
 
