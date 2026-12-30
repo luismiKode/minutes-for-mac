@@ -12,6 +12,8 @@ struct Ficha: Equatable {
     let id: String, titulo: String, durMs: Int, cerrada: Bool, tramos: [String], inicio: String?, marcas: [Int], cruda: Data
     /// El id solo no basta: sin reloj son REC-0001, y dos Kodes pueden grabar en el mismo minuto.
     var clave: String { "\(id)/\(durMs)" }
+    /// De dónde venía el sonido, si la ficha lo dice: «mac» o «mic».
+    var fuente: String? { (((try? JSONSerialization.jsonObject(with: cruda)) as? [String: Any])?["source"] as? String).flatMap { ["mac", "mic"].contains($0) ? $0 : nil } }
 
     init?(_ d: Data) {
         guard let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let i = j["id"] as? String, Ficha.vale(i) else { return nil }
@@ -30,6 +32,21 @@ struct Ficha: Equatable {
 struct Notas: Codable, Equatable {
     var title = "", summary = "", category = "other", tags = [String]()
     var sent = false
+    var decisions = [String](), tasks = [Tarea](), open = [String](), people = [String]()
+}
+struct Tarea: Codable, Equatable { var what = "", who = "", due = "" }
+extension Notas {
+    /// Las notas de antes no traen las listas: sin esto no se leerían y se volvería a catalogar todo.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        title = try c.decode(String.self, forKey: .title); summary = try c.decode(String.self, forKey: .summary)
+        category = try c.decode(String.self, forKey: .category); tags = try c.decode([String].self, forKey: .tags)
+        sent = try c.decodeIfPresent(Bool.self, forKey: .sent) ?? false
+        decisions = (try? c.decode([String].self, forKey: .decisions)) ?? []
+        tasks = (try? c.decode([Tarea].self, forKey: .tasks)) ?? []
+        open = (try? c.decode([String].self, forKey: .open)) ?? []
+        people = (try? c.decode([String].self, forKey: .people)) ?? []
+    }
 }
 
 final class Biblioteca {

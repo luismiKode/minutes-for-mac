@@ -7,6 +7,7 @@
 //   "Minutes for Mac" --cli render <carpeta>
 //   "Minutes for Mac" --cli sync --to <carpeta> [--port <tty>] [--agent] [--seconds N] [-v]
 //   "Minutes for Mac" --cli page <carpeta>
+//   "Minutes for Mac" --cli catalogue <carpeta> [--no-agent]      una pasada: transcribe, cataloga y escribe el Markdown
 // `run` sin WAV graba de verdad (y ahí macOS sí pregunta).
 
 import AppKit
@@ -45,6 +46,16 @@ enum Ordenes {
         case "page":
             guard let b = a.first.flatMap({ Biblioteca(URL(fileURLWithPath: $0)) }) else { return 64 }
             Pagina.escribir(b); return 0
+        case "catalogue":
+            guard let d = a.first(where: { !$0.hasPrefix("--") }), FileManager.default.fileExists(atPath: d), let b = Biblioteca(URL(fileURLWithPath: d)) else { print("usage: --cli catalogue <folder> [--no-agent]"); return 64 }
+            let h = a.contains("--no-agent") ? nil : Herramientas.buscar()
+            if h == nil && !a.contains("--no-agent") { print("missing whisper-cli, a ggml model or claude: only writing the pages") }
+            let c = Catalogo(); c.registro = { print($0) }
+            c.mirar(b, h)
+            while c.ocupado { usleep(50_000) }
+            let faltan = b.todas().filter { b.entera($0.0, $0.1) && b.notas($0.0, $0.1) == nil }.count
+            if faltan > 0 { print("\(faltan) not catalogued") }
+            return h != nil && faltan == 0 || a.contains("--no-agent") ? 0 : 1
         case "sync":
             guard let d = valor("--to") else { return 64 }
             let motor = Motor(), t0 = Date(), seg = Double(valor("--seconds") ?? "") ?? 1e9
@@ -111,7 +122,7 @@ enum Ordenes {
                          m.formato, m.tramas, Double(m.bytes) / 1024 / max(m.segundos, 0.001), m.colaMax, m.enVueloMax, m.acoplo))
             return empezo ? 0 : 3
         default:
-            print("usage: --cli devices | run --port P [--meeting W] [--mic W] [--flat] [--adpcm] [--wait-call] [--seconds N] [--copy W] [-v] | mix | render DIR")
+            print("usage: --cli devices | run --port P [--meeting W] [--mic W] [--flat] [--adpcm] [--wait-call] [--seconds N] [--copy W] [-v] | mix | render DIR | catalogue DIR [--no-agent]")
             return 64
         }
     }

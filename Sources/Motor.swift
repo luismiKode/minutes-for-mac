@@ -67,7 +67,7 @@ final class Motor {
     private var llamado = false
     private var dormido = false, muerto = false
     private let descarga = Descarga(), catalogo = Catalogo()
-    private var biblio: Biblioteca?, menu: Bool?, hayNombres = false, miraCatalogo = false, catalogando = false
+    private var biblio: Biblioteca?, menu: Bool?, hayNombres = false, miraCatalogo = false, catalogando = false, tMirada = Date()
     /// Pruebas: las herramientas del agente.
     var herramientas: () -> Herramientas? = { Herramientas.buscar() }
     var copiaAcabada: Bool { l.lock(); defer { l.unlock() }; return descarga.ociosa && menu != nil && !miraCatalogo && !hayNombres && !catalogo.ocupado }
@@ -140,7 +140,9 @@ final class Motor {
         l.lock(); let hn = hayNombres; hayNombres = false; e.catalogando = catalogando; l.unlock()
         e.bajada = descarga.avance
         guard let b = biblio else { return }
-        if miraCatalogo { miraCatalogo = false; catalogo.mirar(b, a.catalogar ? herramientas() : nil) }
+        // cada minuto, con el agente encendido: lo que se haya borrado para repetirlo se rehace sin reiniciar la app
+        let repaso = !miraCatalogo && a.catalogar && !catalogo.ocupado && Date().timeIntervalSince(tMirada) > 60
+        if miraCatalogo || repaso { miraCatalogo = false; tMirada = Date(); catalogo.mirar(b, a.catalogar ? herramientas() : nil, repaso: repaso) }
         guard let p = puerto, p.vivo, e.grabando == .no, faseKode == "idle", e.kode == .listo || e.kode == .otraApp, !p.sobra else { return }
         if menu == nil {
             guard Date().timeIntervalSince(tMenu) > 15 else { return }

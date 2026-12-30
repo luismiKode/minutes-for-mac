@@ -1,12 +1,12 @@
 # Minutes for Mac and Windows
 
-The computer companion for **Minutes**, the meeting recorder for the [Kode Dot](https://kode.diy). It records your online meetings on your Kode: what your computer plays, plus your microphone. It lives in the menu bar (Mac) or next to the clock (Windows) and works with any meeting app. On a Mac, it also copies the recordings from your Kode and can name them for you. Your audio never goes to the internet.
+The computer companion for **Minutes**, the meeting recorder for the [Kode Dot](https://kode.diy). It records your online meetings on your Kode: what your computer plays, plus your microphone. It lives in the menu bar (Mac) or next to the clock (Windows) and works with any meeting app. On a Mac, it also copies the recordings from your Kode, and can turn them into text and notes that you and your AI agents can use. Your audio never goes to the internet.
 
 <img src="imagenes/recording.png" width="300" alt="The Mac panel while a meeting is recording"> <img src="imagenes/recording-windows.png" width="300" alt="The Windows panel while a meeting is recording">
 
 | | Download | State |
 |---|---|---|
-| **Mac** | [DMG](../../releases/tag/v1.1-beta.1) | Beta. Tried on one Mac with Apple silicon, never on an Intel Mac |
+| **Mac** | [DMG](../../releases/tag/v1.2-beta.1) | Beta. Tried on one Mac with Apple silicon, never on an Intel Mac |
 | **Windows** | [EXE](../../releases/tag/windows-v0.1-beta.1) | **Untested beta.** Never tried with a real Kode or in a real meeting |
 
 Make a short test recording before you rely on either. If something fails, or if it works, [tell us](../../issues). Everything here is open source: read it, fix it and send a pull request.
@@ -59,7 +59,7 @@ dotnet publish windows/App -c Release -o out
 
 ## Install
 
-Download the [DMG](../../releases/tag/v1.1-beta.1). This version isn't notarized by Apple yet, so your Mac blocks it once:
+Download the [DMG](../../releases/tag/v1.2-beta.1). This version isn't notarized by Apple yet, so your Mac blocks it once:
 
 1. Open the DMG and drag Minutes for Mac onto Applications. Open it from there and close the warning.
 2. Go to System Settings > Privacy & Security, scroll down to Security and click **Open Anyway**. The button is there for about an hour after you try to open the app.
@@ -80,7 +80,7 @@ Minutes for Mac shares the USB port. When another tool opens it, the app lets go
 
 ## Your recordings, on your Mac
 
-New in 1.1. Connect the Kode and the recordings your Mac doesn't have yet are copied to `Documents/Minutes`, one folder each. You can change the folder or turn this off in Settings.
+Connect the Kode and the recordings your Mac doesn't have yet are copied to `Documents/Minutes`, one folder each. You can change the folder or turn this off in Settings.
 
 - It works from the Kode's menu or with Minutes open. It waits while you record.
 - Unplug whenever you like. The next time, it carries on from where it stopped.
@@ -89,7 +89,7 @@ New in 1.1. Connect the Kode and the recordings your Mac doesn't have yet are co
 
 ### Names and tags with Claude
 
-Off until you turn on **Name and tag them with Claude** in Settings. Each recording gets a title, a short summary and tags, and `Minutes.html` in the same folder lets you search and play them all. If a recording has no name on the Kode, the title goes there too, the next time you open Minutes on it with the cable connected. That last part needs **Minutes 0.0.6 or later**. Names you wrote yourself are never changed.
+Off until you turn on **Name and tag them with Claude** in Settings. Each recording gets a title, a summary, tags and, when they were really said, the decisions, tasks and open questions. `Minutes.html` in the same folder lets you search and play them all. If a recording has no name on the Kode, the title goes there too, the next time you open Minutes on it with the cable connected. That last part needs **Minutes 0.0.6 or later**. Names you wrote yourself are never changed.
 
 It needs three things on your Mac:
 
@@ -102,11 +102,30 @@ mkdir -p ~/Library/"Application Support/Minutes for Mac"
 curl -L -o ~/Library/"Application Support/Minutes for Mac"/ggml-large-v3-turbo-q5_0.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
 ```
 
-**Coming from `ggml-small-q5_1.bin`?** Move the small model out of that folder. With several models there, the app uses the last one in alphabetical order, and that would still be the small one.
+**Coming from `ggml-small-q5_1.bin`?** Just add the large one. Since 1.2, with several models there, the app uses the best: large, then medium, then small.
 
 In a small test (one person, one sentence in Spanish, eight ways of holding the Kode), the large model got 19% of the words wrong and the small one 42%. The small model (190 MB) is still an option if your Mac is short of memory.
 
 The recording is turned into text on your Mac. **The text is sent to Claude, the audio isn't.** Ask the people in the meeting before you turn it on.
+
+### Ready for your AI agents
+
+New in 1.2. An agent that wasn't in the meeting (Claude Code or any other that can read files on your Mac) can find it, read it and know what was decided. The app keeps these files in the recordings folder:
+
+- `INDEX.md`: every recording, newest first, with all the pending tasks on top.
+- `meeting.md`, in each recording: summary, decisions, tasks, open questions, the moments you flagged on the Kode and everything that was said, with its time. If you edit it by hand, the app leaves it alone. Tick a task and it leaves the pending list.
+- `AGENTS.md` and `CLAUDE.md`: how an agent should read the folder, quote a meeting, correct a mistake or transcribe a recording again. They are written once: change them as you like.
+- `Vocabulary.txt`: your names and words, one per line, so they are spelled right. It helps Whisper at the start of each audio file, and Claude in the notes. Leave out words that sound almost the same as each other.
+
+To use it, tell your agent where the folder is. For Claude Code, add a line like this to `~/.claude/CLAUDE.md`:
+
+```
+- My meetings and voice notes are in ~/Documents/Minutes. When a task depends on something that was said or decided, look there first: start with INDEX.md and follow AGENTS.md.
+```
+
+To transcribe an old recording again with a better model, delete its `.txt` and its `.notes.json`, and leave the app running. It takes a minute or two for a short one.
+
+**Know its limits.** It doesn't tell speakers apart, and the text has mistakes: check names, numbers and dates before you act on them. An agent that reads a meeting sends that text to its own provider. With names and tags off, nothing is transcribed.
 
 ## Build it
 
@@ -114,6 +133,8 @@ You need Apple's command line tools (`xcode-select --install`).
 
 - `./build.sh` makes the app and the DMG in `build/`. It signs with a Developer ID certificate if there is one, and notarizes if `NOTARY_PROFILE` is set.
 - `python3 pruebas/probar.py` tests the app against a fake Kode in about a minute, unplugging it halfway through copies too, with no sound and no permissions. It needs `numpy` and `scipy`.
+- `python3 pruebas/catalogo.py` tests the text and the notes with a fake Whisper and a fake Claude.
+- `"build/Minutes for Mac.app/Contents/MacOS/Minutes for Mac" --cli catalogue <folder>` goes through a folder once, with no windows.
 
 `Sources/` is the app. `kode/` is a copy of the parts of Minutes that talk to the Mac, for the tests. Comments in the code are in Spanish.
 
