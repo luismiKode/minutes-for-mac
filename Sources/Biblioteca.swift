@@ -33,6 +33,16 @@ struct Notas: Codable, Equatable {
     var title = "", summary = "", category = "other", tags = [String]()
     var sent = false
     var decisions = [String](), tasks = [Tarea](), open = [String](), people = [String]()
+    var speakers = [Voz]()
+}
+/// Una voz de la grabación: su «Person N», el nombre (lo pone Claude y lo puede corregir el dueño) y lo que hay escrito ahora.
+struct Voz: Codable, Equatable { var label = "", name = "", written = "" }
+extension Voz {
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        label = try c.decode(String.self, forKey: .label)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""; written = (try? c.decode(String.self, forKey: .written)) ?? ""
+    }
 }
 struct Tarea: Codable, Equatable { var what = "", who = "", due = "" }
 extension Notas {
@@ -46,6 +56,7 @@ extension Notas {
         tasks = (try? c.decode([Tarea].self, forKey: .tasks)) ?? []
         open = (try? c.decode([String].self, forKey: .open)) ?? []
         people = (try? c.decode([String].self, forKey: .people)) ?? []
+        speakers = (try? c.decode([Voz].self, forKey: .speakers)) ?? []
     }
 }
 

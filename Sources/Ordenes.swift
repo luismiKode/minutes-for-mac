@@ -3,11 +3,12 @@
 // La línea de comandos, para las pruebas. No arranca la app ni pide permisos:
 //   "Minutes for Mac" --cli devices
 //   "Minutes for Mac" --cli run --port <tty> [--meeting m.wav] [--mic y.wav] [--flat] [--adpcm] [--wait-call | --switch] [--seconds N] [--sleep N] [--copy c.wav] [-v]
+//       (y para los fallos: --no-mic-permission --not-allowed --no-capture --fail-capture N --slow-capture ms --no-listen --playing)
 //   "Minutes for Mac" --cli mix --meeting m.wav --mic y.wav --copy c.wav [--flat]
 //   "Minutes for Mac" --cli render <carpeta>
 //   "Minutes for Mac" --cli sync --to <carpeta> [--port <tty>] [--agent] [--seconds N] [-v]
 //   "Minutes for Mac" --cli page <carpeta>
-//   "Minutes for Mac" --cli catalogue <carpeta> [--no-agent]      una pasada: transcribe, cataloga y escribe el Markdown
+//   "Minutes for Mac" --cli catalogue <carpeta> [--no-agent] [--window S]   una pasada: transcribe, cataloga y escribe el Markdown
 // `run` sin WAV graba de verdad (y ahí macOS sí pregunta).
 
 import AppKit
@@ -25,12 +26,12 @@ enum Ordenes {
         let reunion = valor("--meeting").map { FuenteWav.leer($0) }, mic = valor("--mic").map { FuenteWav.leer($0) }
         if (reunion.map { $0 == nil } ?? false) || (mic.map { $0 == nil } ?? false) { print("cannot read the WAV"); return 2 }
 
-        func mezclador() -> (Mezclador, () -> Bool, () -> Void) {
-            let pr = reunion != nil ? Pista(margen: 45_000) : nil, pm = mic != nil ? Pista(margen: 45_000) : nil
+        func mezclador(_ conMicro: Bool = true) -> (Mezclador, () -> Bool, () -> Void) {
+            let pr = reunion != nil ? Pista(margen: 45_000) : nil, pm = mic != nil && conMicro ? Pista(margen: 45_000) : nil
             let m = Mezclador(reunion: pr, micro: pm, plano: plano)
             var f = [FuenteWav](); let t0 = ahoraUs()
             if let r = reunion, let r { f.append(FuenteWav(r.x, hz: r.hz, t0: t0, a: pr!)) }
-            if let r = mic, let r { f.append(FuenteWav(r.x, hz: r.hz, t0: t0, a: pm!)) }
+            if let r = mic, let r, let pm { f.append(FuenteWav(r.x, hz: r.hz, t0: t0, a: pm)) }
             return (m, { f.allSatisfy { $0.acabada } }, { f.forEach { $0.parar() } })
         }
         func copia() -> CopiaWav? { valor("--copy").flatMap { CopiaWav(url: URL(fileURLWithPath: $0)) } }
@@ -47,10 +48,11 @@ enum Ordenes {
             guard let b = a.first.flatMap({ Biblioteca(URL(fileURLWithPath: $0)) }) else { return 64 }
             Pagina.escribir(b); return 0
         case "catalogue":
-            guard let d = a.first(where: { !$0.hasPrefix("--") }), FileManager.default.fileExists(atPath: d), let b = Biblioteca(URL(fileURLWithPath: d)) else { print("usage: --cli catalogue <folder> [--no-agent]"); return 64 }
+            guard let d = a.first, FileManager.default.fileExists(atPath: d), let b = Biblioteca(URL(fileURLWithPath: d)) else { print("usage: --cli catalogue <folder> [--no-agent] [--window seconds]"); return 64 }
             let h = a.contains("--no-agent") ? nil : Herramientas.buscar()
-            if h == nil && !a.contains("--no-agent") { print("missing whisper-cli, a ggml model or claude: only writing the pages") }
+            if h == nil && !a.contains("--no-agent") { print("missing claude, or a way to transcribe (the speakers model, or whisper-cli and a ggml model): only writing the pages") }
             let c = Catalogo(); c.registro = { print($0) }
+            if let v = valor("--window").flatMap({ Int($0) }) { c.ventana = v }        // para probar el emparejado de voces
             c.mirar(b, h)
             while c.ocupado { usleep(50_000) }
             let faltan = b.todas().filter { b.entera($0.0, $0.1) && b.notas($0.0, $0.1) == nil }.count
@@ -61,7 +63,7 @@ enum Ordenes {
             let motor = Motor(), t0 = Date(), seg = Double(valor("--seconds") ?? "") ?? 1e9
             motor.puertoFijo = valor("--port"); motor.eco = a.contains("-v"); motor.registro = { print(String(format: "%6.2f ", Date().timeIntervalSince(t0)) + $0) }
             motor.poner(Ajustes(escuchar: a.contains("--listen"), biblioteca: URL(fileURLWithPath: d), catalogar: a.contains("--agent"), permitido: a.contains("--listen")))
-            if reunion != nil || mic != nil { motor.fuentes = { mezclador() } }
+            if reunion != nil || mic != nil { motor.fuentes = { mezclador($0.conMicro) } }
             var ult = Estado(); let l = NSLock()
             motor.alCambiar = { e in l.lock(); defer { l.unlock() }
                 if e.kode != ult.kode { print("kode: \(e.kode)") }
@@ -88,7 +90,22 @@ enum Ordenes {
             motor.eco = a.contains("-v")
             motor.registro = { print($0) }
             motor.carpetaCopia = copia
-            if reunion != nil || mic != nil { motor.fuentes = { mezclador() } }
+            // una captura que falla las primeras N veces, o que la primera tarda en arrancar
+            var fallan = Int(valor("--fail-capture") ?? "") ?? 0, tarda = Double(valor("--slow-capture") ?? "") ?? 0
+            if reunion != nil || mic != nil {
+                motor.fuentes = {
+                    if fallan > 0 { fallan -= 1; return nil }
+                    if tarda > 0 { usleep(useconds_t(tarda * 1000)); tarda = 0 }
+                    return mezclador($0.conMicro)
+                }
+            }
+            // para probar los avisos: sin poder capturar, sin la bienvenida, sin permiso de micro, con el botón azul sin usar el Mac y con «algo sonando»
+            if a.contains("--no-capture") { motor.fuentes = { _ in nil } }
+            motor.sonando = { a.contains("--playing") }
+            let elegido = a.contains("--no-listen")
+            let permisos = Ajustes.permisos(hecho: !a.contains("--not-allowed"), quiereMicro: true, micro: a.contains("--no-mic-permission") ? .sinPedir : .si)
+            motor.poner(Ajustes(conMicro: permisos.conMicro, escuchar: !elegido, permitido: permisos.permitido))
+            var vigia = Vigia(), barra = Barra.sinKode
             var ult = Estado(), empezo = false, acabo = false
             let l = NSLock()
             motor.alCambiar = { e in
@@ -96,6 +113,9 @@ enum Ordenes {
                 if e.kode != ult.kode { print("kode: \(e.kode)") }
                 if e.grabando != ult.grabando { print("recording: \(e.grabando) at \(e.ms) ms") }
                 if let v = e.aviso, v != ult.aviso { print("notice: \(v)") }
+                let q = Barra.de(e)
+                if q != barra { barra = q; print("bar: \(q.titulo(e.ms))") }
+                if let x = vigia.mira(e, elegido: elegido) { print("alert: \(x.clase.rawValue): \(x.detalle)") }
                 if e.grabando == .conMac { empezo = true }
                 if empezo && (e.grabando == .no || e.grabando == .conMicro) { acabo = true }
                 if e.aviso != nil && !empezo && e.grabando == .no { acabo = true }

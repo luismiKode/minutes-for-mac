@@ -5,6 +5,7 @@ mentira que lleva los mx.c y cose.c de verdad (kode_host.c), en un pseudotermina
   probar.py [caso...]     sin nada, todos. Compila lo que haga falta en ../build/pruebas
   MINUTES_APP=<ruta> probar.py     lo mismo con otra app, la de Windows (windows/Cli), sin lo que solo es de la de Mac
 """
+import traceback
 import os, re, subprocess, sys, termios, threading, time, tty, wave
 import numpy as np
 import warnings; warnings.filterwarnings("ignore", message=".*encountered in matmul")      # Accelerate avisa en vano
@@ -165,6 +166,9 @@ def cambio():
     k = Kode("kode2", "cambio", "--boton", 100, "--mic", "k500.raw"); time.sleep(1.5); s = app(k, "--switch", "--meeting", "t1000.wav", "--flat", "--seconds", 4); l = k.fin(); x = lee(k.wav)
     m = re.search(r"FUENTE mac (\d+)", l)
     di("cambio", bool(m) and int(m[1]) > 1000 and "ACABA done" in l and tramos_mudos(x[200:-1000]) == 0, f"«Switch to Mac audio» a los {m[1] if m else '?'} ms, sin huecos")
+def cambio_tarde():
+    k = Kode("kode2", "cambio_tarde", "--boton", 100, "--mic", "k500.raw"); time.sleep(10); s = app(k, "--switch", "--playing", "--meeting", "t1000.wav", "--flat", "--seconds", 4); k.fin()
+    di("cambio_tarde", "No sound from this Mac" not in barras(s) and any(b.startswith("Mac ") for b in barras(s)) and not alertas(s), f"cambiar al Mac a los 10 s: {barras(s)[-1:]}, avisos {alertas(s)}: los 8 s cuentan desde que entra el Mac")
 def enchufar():
     k = Kode("kode2", "enchufar", "--boton", 100, "--mic", "k500.raw", "--parar", 6000); time.sleep(1.5); s = app(k, "--wait-call", "--meeting", "t1000.wav", "--seconds", 4); l = k.fin()
     di("enchufar", "conMicro" in s and "FUENTE mac" not in l, "enchufar con el micro ya grabando no cambia nada")
@@ -225,6 +229,65 @@ def niveles():
     nivel = lambda a, b: db(np.percentile([np.mean(x[i:i + 800] ** 2) for i in range(int(a * 16000), int(b * 16000), 800)], 80))
     a, b = nivel(7, 10), nivel(17, 20); di("niveles", abs(a - b) < 5 and "off" in r.stdout, f"reunión a -38 dBFS y micro a -14: en la mezcla {a:.0f} y {b:.0f} dBFS; sin eco no toca nada")
     p = np.max(np.abs(x)); di("niveles", p < 0.97, f"los dos a la vez y fuerte: pico {20 * np.log10(p):.1f} dBFS, sin recortar")
+
+# ---- con qué se graba, y los avisos ----
+
+def barras(s): return [l[5:].strip() for l in s.splitlines() if l.startswith("bar: ") and l[5:].strip()]
+def alertas(s): return [l.split()[1].rstrip(":") for l in s.splitlines() if l.startswith("alert:")]
+
+def con_el_mac():
+    k = Kode("kode2", "con_el_mac", "--serie", "--boton", 500, "--mic", "k500.raw"); s = app(k, "--wait-call", "--meeting", "t1000.wav", "--flat", "--seconds", 7); k.fin()
+    di("con_el_mac", any(b.startswith("Mac ") for b in barras(s)) and not any(b.startswith("Mic ") for b in barras(s)) and not alertas(s), f"botón azul con todo en orden: {barras(s)[:1]}, sin avisos")
+def sin_permiso():
+    k = Kode("kode2", "sin_permiso", "--serie", "--boton", 500, "--mic", "k500.raw"); s = app(k, "--wait-call", "--not-allowed", "--seconds", 9); k.fin()
+    di("sin_permiso", any(b.startswith("Mic ") for b in barras(s)) and not any(b.startswith("Mac ") for b in barras(s)) and alertas(s) == ["micro"] and "Finish setting up" in s, f"botón azul sin la bienvenida hecha: {barras(s)[:1]}, avisos {alertas(s)}")
+def sin_captura():
+    k = Kode("kode2", "sin_captura", "--serie", "--boton", 500, "--mic", "k500.raw"); s = app(k, "--wait-call", "--no-capture", "--seconds", 10); k.fin()
+    n = s.count("otro intento")
+    di("sin_captura", any(b.startswith("Mic ") for b in barras(s)) and not any(b.startswith("Mac ") for b in barras(s)) and alertas(s) == ["micro"] and "couldn’t start" in s, f"la captura falla: {barras(s)[:1]}, avisos {alertas(s)}")
+    di("sin_captura", 2 <= n <= 7, f"lo vuelve a intentar solo, y lo deja a los 10 s: {n} intentos")
+
+# ---- el micro es un extra, y el botón azul acaba en el Mac ----
+
+def energia(x, f):
+    """Cuánto hay de ese tono, en dB."""
+    t = np.arange(len(x)) / 16000; return db((2 * abs(np.mean(x * np.exp(-2j * np.pi * f * t)))) ** 2)
+def azul(caso, *a):
+    k = Kode("kode2", caso, "--serie", "--boton", 500, "--mic", "k500.raw"); s = app(k, "--wait-call", "--meeting", "t1000.wav", "--mic", "t2000.wav", "--flat", "--seconds", 9, *a); l = k.fin()
+    m = re.search(r"FUENTE mac (\d+)", l); x = lee(k.wav)
+    return s, l, int(m[1]) if m else None, x, x[16 * int(m[1]) + 8000:-4000] if m else x[:0]
+def sin_micro():      # entre que el Kode dice «mic» (mientras llama) y el Mac contesta puede verse «Mic 0:00» un instante
+    s, l, ms, x, y = azul("sin_micro", "--no-mic-permission")
+    di("sin_micro", ms is not None and ms < 1500 and barras(s)[-1].startswith("Mac ") and not alertas(s), f"sin permiso de micro, botón azul: acaba en Mac a los {ms} ms, {barras(s)[:1]}, avisos {alertas(s)}")
+    di("sin_micro", ms is not None and energia(y, 1000) > -30 and energia(y, 2000) < -60, f"solo lo que suena en el Mac: {energia(y, 1000):.0f} dB la reunión, {energia(y, 2000):.0f} dB el micro")
+def con_micro():
+    s, l, ms, x, y = azul("con_micro")
+    di("con_micro", ms is not None and energia(y, 1000) > -30 and energia(y, 2000) > -30, f"con permiso entran los dos: {energia(y, 1000):.0f} y {energia(y, 2000):.0f} dB")
+def sin_micro_desde_el_mac():
+    k = Kode("kode2", "sin_micro_desde_el_mac", "--serie"); s = app(k, "--no-mic-permission", "--meeting", "t1000.wav", "--flat", "--seconds", 4); l = k.fin()
+    di("sin_micro_desde_el_mac", any(b.startswith("Mac ") for b in barras(s)) and "ACABA done" in l, "«Record meeting» sin permiso de micro: graba el Mac")
+def reintento(caso, *a, desde=0, antes=""):
+    s, l, ms, x, y = azul(caso, *a)
+    di(caso, ms is not None and desde < ms < 10000 and barras(s)[-1].startswith("Mac ") and "ACABA done" in l and tramos_mudos(x[200:-1000]) == 0, f"{antes}: cambia solo al Mac a los {ms} ms, sin huecos; {barras(s)[-1:]}")
+    reloj = [b for b in barras(s) if b.startswith("Mac ")]
+    di(caso, bool(reloj) and ms is not None and int(reloj[0].split(":")[1]) >= ms // 1000, f"el reloj sigue, no vuelve a cero: {reloj[:1]}")
+def mac_tarda(): reintento("mac_tarda", "--slow-capture", 3800, desde=3000, antes="el Mac tarda 3,8 s y el Kode ya no espera")
+def falla_un_rato(): reintento("falla_un_rato", "--fail-capture", 8, desde=3000, antes="la captura falla 8 veces, más de lo que el Kode llama")
+def elegido():
+    k = Kode("kode2", "elegido", "--serie", "--boton", 500, "--mic", "k500.raw"); s = app(k, "--wait-call", "--no-listen", "--seconds", 8); k.fin()
+    di("elegido", any(b.startswith("Mic ") for b in barras(s)) and not alertas(s), f"si ha pedido no usar el Mac, {barras(s)[:1]} y sin avisos")
+def desenchufe():
+    k = Kode("kode2", "desenchufe", "--serie", "--corta", 4000, "--parar", 8000, "--mic", "k500.raw"); s = app(k, "--meeting", "t1000.wav", "--flat"); k.fin()
+    di("desenchufe", alertas(s) == ["desenchufado"], f"cable fuera a mitad: avisos {alertas(s)}")
+def mudo(caso, *a):
+    wav(caso + ".wav", np.zeros(48000 * 16), 48000)
+    k = Kode("kode2", caso, "--serie"); s = app(k, "--meeting", caso + ".wav", "--flat", "--seconds", 12, *a); k.fin(); return s
+def sin_sonido():
+    s = mudo("sin_sonido", "--playing")
+    di("sin_sonido", "No sound from this Mac" in barras(s) and alertas(s) == ["sinSonido"], f"8 s sin nada y algo sonando: {barras(s)[-1:]}, avisos {alertas(s)}")
+def silencio():
+    s = mudo("silencio")
+    di("silencio", "No sound from this Mac" not in barras(s) and not alertas(s), "si no suena nada, el silencio no es un fallo")
 
 # ---- traer las grabaciones ----
 
@@ -311,7 +374,7 @@ if __name__ == "__main__":
     t0 = time.time(); compilar()
     hz = 48000; m, y = voz(12, hz, 1, -22), voz(12, hz, 2, -24)
     wav("m.wav", m, hz); wav("y.wav", y, hz); REF = signal.resample_poly(lee44("m.wav") + lee44("y.wav"), 1, 3, window=("kaiser", 9))
-    wav("v.wav", signal.resample_poly(m, 1, 3), 16000); wav("t1000.wav", tono(1000, 14, hz), hz)
+    wav("v.wav", signal.resample_poly(m, 1, 3), 16000); wav("t1000.wav", tono(1000, 14, hz), hz); wav("t2000.wav", tono(2000, 14, hz), hz)
     np.round(tono(500, 60, 16000) * 32767).astype("<i2").tofile("k500.raw")
     E_REUNION = voz(20, hz, 3, -22); E_REUNION[14 * hz:] = 0; E_YO = voz(20, hz, 4, -26); E_YO[:8 * hz] = 0
     sala = np.zeros(int(0.35 * hz)); r = np.random.default_rng(5); k = int(0.18 * hz); sala[k] = 1
@@ -320,12 +383,12 @@ if __name__ == "__main__":
     a, b = voz(25, hz, 6, -38), voz(25, hz, 7, -14); a[10 * hz:20 * hz] = 0; b[:10 * hz] = 0; a[20 * hz:] *= 25
     wav("nm.wav", np.clip(a, -1, 1), hz); wav("ny.wav", np.clip(b, -1, 1), hz)
     print(f"compilado en {time.time() - t0:.0f} s"); t0 = time.time()
-    casos = [pcm, adpcm, app_vieja, llamada, sin_app, cable, matada, cambio, enchufar, parar_kode, llena, menu, sin_minutes, convivir, ocupado, dormir, eco, niveles, bajar, cortes_minutes, cortes_menu, app_muerta, agente]
-    if OTRA: casos = [c for c in casos if c not in (adpcm, app_vieja, convivir, ocupado, bajar, cortes_minutes, cortes_menu, app_muerta, agente)]
+    casos = [pcm, adpcm, app_vieja, llamada, sin_app, cable, matada, cambio, cambio_tarde, enchufar, parar_kode, llena, menu, sin_minutes, convivir, ocupado, dormir, eco, niveles, bajar, cortes_minutes, cortes_menu, app_muerta, agente, con_el_mac, sin_permiso, sin_captura, elegido, desenchufe, sin_sonido, silencio, sin_micro, con_micro, sin_micro_desde_el_mac, mac_tarda, falla_un_rato]
+    if OTRA: casos = [c for c in casos if c not in (adpcm, app_vieja, convivir, ocupado, bajar, cortes_minutes, cortes_menu, app_muerta, agente, cambio_tarde, con_el_mac, sin_permiso, sin_captura, elegido, desenchufe, sin_sonido, silencio, sin_micro, con_micro, sin_micro_desde_el_mac, mac_tarda, falla_un_rato)]
     if len(sys.argv) > 1: casos = [c for c in casos if c.__name__ in sys.argv[1:]]
     def corre(c):
         try: c()
-        except Exception as x: di(c.__name__, False, f"{type(x).__name__}: {x}")
+        except Exception as x: di(c.__name__, False, f"{type(x).__name__}: {x}\n{traceback.format_exc()}")
     h = [threading.Thread(target=corre, args=(c,)) for c in casos]
     [x.start() for x in h]; [x.join() for x in h]
     for c in casos: print(c.__name__); print("\n".join(salida.get(c.__name__, ["  MAL  nada"])))

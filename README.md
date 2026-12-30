@@ -6,7 +6,7 @@ The computer companion for **Minutes**, the meeting recorder for the [Kode Dot](
 
 | | Download | State |
 |---|---|---|
-| **Mac** | [DMG](../../releases/tag/v1.2-beta.1) | Beta. Tried on one Mac with Apple silicon, never on an Intel Mac |
+| **Mac** | [DMG](../../releases/tag/v1.3-beta.1) | Beta. Tried on one Mac with Apple silicon, never on an Intel Mac |
 | **Windows** | [EXE](../../releases/tag/windows-v0.1-beta.1) | **Untested beta.** Never tried with a real Kode or in a real meeting |
 
 Make a short test recording before you rely on either. If something fails, or if it works, [tell us](../../issues). Everything here is open source: read it, fix it and send a pull request.
@@ -59,7 +59,7 @@ dotnet publish windows/App -c Release -o out
 
 ## Install
 
-Download the [DMG](../../releases/tag/v1.2-beta.1). This version isn't notarized by Apple yet, so your Mac blocks it once:
+Download the [DMG](../../releases/tag/v1.3-beta.1). This version isn't notarized by Apple yet, so your Mac blocks it once:
 
 1. Open the DMG and drag Minutes for Mac onto Applications. Open it from there and close the warning.
 2. Go to System Settings > Privacy & Security, scroll down to Security and click **Open Anyway**. The button is there for about an hour after you try to open the app.
@@ -73,8 +73,21 @@ The app then asks for two permissions: your microphone, and recording the audio 
 
 - Connect the Kode, open Minutes on it and press its blue button, or click **Record meeting** on your Mac. Tell everyone first.
 - If you unplug the Kode, or your Mac goes to sleep, it keeps recording with its own mic, in the same recording.
-- If you connect the Kode in the first 10 seconds of a recording, the Mac joins in. Later than that nothing changes: click **Switch to Mac audio** if you want it.
+- If you connect the Kode in the first 10 seconds of a recording, the Mac joins in. Later than that nothing changes: click **Record this Mac** if you want it.
 - Your headphones keep their sound and volume. Bluetooth headphones aren't switched to call mode unless your meeting is already using their mic.
+- Your mic is an extra. Without permission for it, this Mac's sound is recorded all the same, the panel says "Your mic is off" and **Turn on my mic** asks for it. A mic you allow during a recording joins from the next one.
+
+### This Mac, or the Kode's mic
+
+The menu bar always says which one it is, with a different icon and word, not just a different colour:
+
+- **Mac 12:34** (red, a laptop): this Mac's sound, and your microphone if you chose it.
+- **Mic 12:34** (amber, a Kode): the Kode is recording with its own microphone. What your Mac plays is not in it.
+- **No sound from this Mac**: something has been playing for 8 seconds and none of it arrives.
+
+When you press the blue button and this Mac is late or its audio fails, the app tries again by itself during the first 10 seconds of the recording. If your Kode is plugged in and ends up recording with its own mic without you asking for it (setup not finished, the capture fails or stops, the cable comes out), the panel says "Not recording this Mac", why, and what to press, and macOS shows a notification. Without permission for notifications, the panel opens once. If you turned off "Use this Mac's audio when I record on my Kode", that is your choice and there is no warning.
+
+macOS doesn't say whether an app may hear the Mac, so Minutes tests it: "Allow and test" in the panel, in Settings or in the welcome window plays a short sound and listens for it. An update can lose the permission; then the panel asks you to test again.
 
 Minutes for Mac shares the USB port. When another tool opens it, the app lets go and comes back later. During a recording it keeps the port to itself.
 
@@ -125,15 +138,28 @@ To use it, tell your agent where the folder is. For Claude Code, add a line like
 
 To transcribe an old recording again with a better model, delete its `.txt` and its `.notes.json`, and leave the app running. It takes a minute or two for a short one.
 
-**Know its limits.** It doesn't tell speakers apart, and the text has mistakes: check names, numbers and dates before you act on them. An agent that reads a meeting sends that text to its own provider. With names and tags off, nothing is transcribed.
+**Know its limits.** It only tells speakers apart with the [speakers model](#speakers), and it can mix them up. The text has mistakes: check names, numbers and dates before you act on them. An agent that reads a meeting sends that text to its own provider. With names and tags off, nothing is transcribed.
+
+## Speakers
+
+With the speakers model, each line of a transcript says who is talking: `[12:34] Ana: …`. Voices start as `Person 1`, `Person 2`… and Claude gives one a name only when the conversation shows it (they introduce themselves, or answer when called). Without the model, or on an Intel Mac, transcripts come from whisper.cpp and don't say who speaks.
+
+1. Get the file `Q8_0` (987 MB) from [Hugging Face](https://huggingface.co/handy-computer/MOSS-Transcribe-Diarize-gguf) (MOSS-Transcribe-Diarize, Apache-2.0).
+2. Put it, with its name starting with `MOSS-Transcribe-Diarize` and ending in `.gguf`, in `~/Library/Application Support/Minutes for Mac/`.
+3. Settings shows "Tells speakers apart". It applies to new transcripts. The app never downloads anything by itself.
+
+It runs on this Mac with [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT), which is inside the app. Long recordings are heard in pieces of 17 minutes (10 with less than 16 GB of memory) that overlap by 2, and the voices of each piece are matched with the ones before. A voice that stays quiet during the overlap can come back as a new person. Count on it mixing up voices with noise or people talking at once. If it fails, the recording is transcribed with whisper.cpp, when that is installed. Starting a recording pauses all this: the pieces already heard are kept in `<id>.windows`, and it carries on from there.
+
+**A wrong name?** In the recording's `<id>.notes.json`, change `name` under `speakers` (leave `label` and `written`). Within a minute the transcript, `meeting.md`, `INDEX.md` and `Minutes.html` use it, without calling Claude or transcribing again. If you had edited `meeting.md` by hand, delete it to get a new one.
 
 ## Build it
 
 You need Apple's command line tools (`xcode-select --install`).
 
-- `./build.sh` makes the app and the DMG in `build/`. It signs with a Developer ID certificate if there is one, and notarizes if `NOTARY_PROFILE` is set.
+- `./build.sh` makes the app and the DMG in `build/`. It signs with a Developer ID certificate if there is one, and notarizes if `NOTARY_PROFILE` is set. It first runs `./moss.sh`, which needs git, cmake and a network connection the first time.
+- `FIRMA_LOCAL=1 ./build.sh` also leaves a copy in `build/local/` signed with your "Apple Development" certificate, so your own Mac keeps the permissions between builds. Never share that copy: the certificate has your name.
 - `python3 pruebas/probar.py` tests the app against a fake Kode in about a minute, unplugging it halfway through copies too, with no sound and no permissions. It needs `numpy` and `scipy`.
-- `python3 pruebas/catalogo.py` tests the text and the notes with a fake Whisper and a fake Claude.
+- `python3 pruebas/catalogo.py` tests the text, the speakers and the notes with a fake Whisper, a fake speakers model and a fake Claude.
 - `"build/Minutes for Mac.app/Contents/MacOS/Minutes for Mac" --cli catalogue <folder>` goes through a folder once, with no windows.
 
 `Sources/` is the app. `kode/` is a copy of the parts of Minutes that talk to the Mac, for the tests. Comments in the code are in Spanish.

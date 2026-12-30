@@ -94,6 +94,7 @@ final class Pista: @unchecked Sendable {
     private(set) var bloques = 0
     private(set) var pico: Float = 0            // de siempre: 0 exacto es que no llega nada
     private(set) var saltos = 0
+    private var conAlgo = 0                     // bloques que traían algo distinto de cero
     let margen: Double                          // us: lo más tarde que puede llegar algo y entrar a tiempo
 
     init(margen: Double) { self.margen = margen }
@@ -114,6 +115,7 @@ final class Pista: @unchecked Sendable {
             fin = nuevo; e = 0; saltos += 1
         }
         let y = res!.pasar(x, ajuste: max(-0.002, min(0.002, e / 32000)))
+        if y.contains(where: { $0 != 0 }) { conAlgo += 1 }
         for v in y {
             d[Int(fin & Int64(Self.N - 1))] = v
             fin += 1
@@ -144,6 +146,7 @@ final class Pista: @unchecked Sendable {
     }
 
     var estado: (bloques: Int, pico: Float) { l.lock(); defer { l.unlock() }; return (bloques, pico) }
+    var sonoras: Int { l.lock(); defer { l.unlock() }; return conAlgo }
 }
 
 // MARK: - El eco de los altavoces

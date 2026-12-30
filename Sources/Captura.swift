@@ -178,7 +178,12 @@ final class Captura {
     }
 
     private func montar(mac tocaMac: Bool = true, mic tocaMic: Bool = true) {
-        if tocaMac { falloMac = nil; do { try mac?.empezar(conSalida: conSalida) } catch { falloMac = error as? FalloAudio } }
+        if tocaMac {
+            falloMac = nil
+            // si el tap no arranca en una de sus dos formas, se prueba la otra antes de darlo por fallado
+            do { try mac?.empezar(conSalida: conSalida) }
+            catch { do { try mac?.empezar(conSalida: !conSalida); conSalida.toggle() } catch { falloMac = error as? FalloAudio } }
+        }
         if tocaMic, let mic { falloMic = nil; do { try mic.empezar(uid) } catch { falloMic = error as? FalloAudio } }
         escuchar()
     }

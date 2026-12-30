@@ -8,7 +8,7 @@ montar() {
     lipo -create "$b/arm64" "$b/x86_64" -output "$app/Contents/MacOS/Minutes for Mac"
     strip -x "$app/Contents/MacOS/Minutes for Mac"
     cp "$D/recursos/Info.plist" "$app/Contents/Info.plist"
-    cp "$D/recursos/AppIcon.icns" "$D/recursos/PrivacyInfo.xcprivacy" "$app/Contents/Resources/"
+    cp "$D/recursos/AppIcon.icns" "$D/recursos/PrivacyInfo.xcprivacy" "$D"/recursos/fuentes/* "$app/Contents/Resources/"
     printf 'APPL????' > "$app/Contents/PkgInfo"
     xattr -cr "$app"
 }

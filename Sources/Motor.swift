@@ -24,7 +24,10 @@ struct Ajustes: Equatable {
     var kode: String?
     var biblioteca: URL?         // dónde se copian las grabaciones; nil: no se copian
     var catalogar = false        // el agente
-    var permitido = true         // la bienvenida está hecha y hay permiso: sin eso no se contesta al Kode
+    var permitido = true         // la bienvenida está hecha: sin eso no se contesta al Kode
+
+    /// El micro es un extra: su permiso decide si va en la mezcla, nunca si se graba lo que suena en el Mac.
+    static func permisos(hecho: Bool, quiereMicro: Bool, micro: Permiso) -> (conMicro: Bool, permitido: Bool) { (quiereMicro && micro == .si, hecho) }
 }
 
 struct Estado: Equatable {
@@ -33,8 +36,10 @@ struct Estado: Equatable {
     var grabando = Grabando.no
     var ms = 0
     var reunion: Float = 0, tu: Float = 0
+    var conMicro = false         // lo que se está grabando del Mac lleva también el micro
     var reunionMuda = false      // ni una muestra distinta de cero en toda la sesión
     var micMudo = false
+    var sinSonido = false        // 8 s sin que llegue nada del Mac, con algo sonando en él
     var quitaEco = false
     var adpcm = false
     var aviso: Aviso?
@@ -51,9 +56,12 @@ final class Motor {
     var alCambiar: ((Estado) -> Void)?
     var carpetaCopia: (() -> CopiaWav?)?
     /// Pruebas: de dónde sale el audio en vez de las tarjetas de sonido, y un puerto fijo.
-    var fuentes: (() -> (Mezclador, () -> Bool, () -> Void)?)?
+    var fuentes: ((Ajustes) -> (Mezclador, () -> Bool, () -> Void)?)?
     var puertoFijo: String?
     var soloAdpcm = false
+    /// Pruebas: si hay algo sonando en el Mac.
+    var sonando: () -> Bool = sonandoEnElMac
+    private var tSonando = Date.distantPast, haySonando = false
     var registro: ((String) -> Void)?
     var eco = false
     private(set) var medidas = Medidas()
@@ -65,6 +73,9 @@ final class Motor {
     private var tKodes = Date.distantPast, tAbrir = Date.distantPast, tSonda = Date.distantPast
     private var faseKode = "idle", faseMs = 0, faseT = Date()
     private var llamado = false
+    /// El Mac no llegó a entrar, o se cayó: en los primeros segundos de la grabación se vuelve a intentar solo.
+    private var reintentar = false, tReintento = Date.distantPast
+    static let PLAZO_MS = 10_000
     private var dormido = false, muerto = false
     private let descarga = Descarga(), catalogo = Catalogo()
     private var biblio: Biblioteca?, menu: Bool?, hayNombres = false, miraCatalogo = false, catalogando = false, tMirada = Date()
@@ -95,7 +106,7 @@ final class Motor {
     /// Lo que cuenta, al momento; los medidores y el reloj, 20 veces por segundo.
     private var tPub = Date.distantPast
     private func publicar() {
-        guard e != publicado, e.grabando != publicado.grabando || e.kode != publicado.kode || e.aviso != publicado.aviso || Date().timeIntervalSince(tPub) > 0.05 else { return }
+        guard e != publicado, e.grabando != publicado.grabando || e.sinSonido != publicado.sinSonido || e.kode != publicado.kode || e.aviso != publicado.aviso || Date().timeIntervalSince(tPub) > 0.05 else { return }
         tPub = Date(); publicado = e; alCambiar?(e)
     }
 
@@ -117,7 +128,7 @@ final class Motor {
             switch p {
             case .grabar: grabar("start")
             case .cambiar: grabar("switch")
-            case .parar: if e.grabando == .conMicro { _ = puerto?.orden("function name=\"mx_stop\"") }
+            case .parar: reintentar = false; if e.grabando == .conMicro { _ = puerto?.orden("function name=\"mx_stop\"") }
             case .irse(let s): l.lock(); dormido = true; l.unlock(); soltar(.mirando); s.signal()
             case .adios(let s): muerto = true; soltar(.mirando); s.signal()
             }
@@ -125,7 +136,10 @@ final class Motor {
         if llamado {
             llamado = false
             let a = aj
-            if a.escuchar && a.permitido { log("el Kode llama"); grabar("call") } else if a.escuchar { e.aviso = .faltaPermiso }
+            if a.escuchar && a.permitido { log("el Kode llama"); grabar("call") } else if a.escuchar { e.aviso = .faltaPermiso; reintentar = true }
+        } else if reintentar && e.grabando == .conMicro && e.ms < Motor.PLAZO_MS && e.kode == .listo && puerto != nil && Date() >= tReintento {
+            let a = aj
+            if a.escuchar && a.permitido { log("otro intento con el Mac"); grabar("retry") }
         }
         copiar()
         publicar()
@@ -232,10 +246,11 @@ final class Motor {
             case "rec" where t.count >= 3:
                 faseKode = String(t[1]); faseMs = Int(t[2]) ?? 0; faseT = Date()
                 if faseKode == "idle" {
+                    reintentar = false
                     if e.grabando != .no && menu != nil { descarga.revisar() }          // hay una nueva
                     e.grabando = .no
-                    if let v = e.aviso, [.sigueEnKode, .desenchufadoSigue, .dormido, .faltaPermiso].contains(v) { e.aviso = nil }     // ya no sigue: acabó
-                } else { e.grabando = .conMicro; e.ms = faseMs; if e.aviso != .sigueEnKode && e.aviso != .dormido && e.aviso != .faltaPermiso { e.aviso = nil } }
+                    if let v = e.aviso, [.sigueEnKode, .desenchufadoSigue, .dormido, .faltaPermiso, .sinAudio].contains(v) { e.aviso = nil }     // ya no sigue: acabó
+                } else { e.grabando = .conMicro; e.ms = faseMs; if e.aviso != .sigueEnKode && e.aviso != .dormido && e.aviso != .faltaPermiso && e.aviso != .sinAudio { e.aviso = nil } }
             default: break
             }
         }
@@ -248,11 +263,14 @@ final class Motor {
 
     private func grabar(_ modo: String) {
         guard usb != nil else { return }
+        // «call» y «retry» no los ha pedido nadie en el Mac: no tocan lo que se ve hasta que salen bien, y si no salen se repiten
+        let solo = modo == "call" || modo == "retry"
+        reintentar = solo
         catalogo.pausa(true)
-        defer { catalogo.pausa(false); miraCatalogo = true; if menu != nil { descarga.revisar() } }
-        e.aviso = nil
-        if modo != "call" { e.grabando = .abriendo; e.ms = 0; publicar() }
-        if puerto == nil, let u = usb { abrir(u, forzar: modo != "call") }
+        defer { catalogo.pausa(false); miraCatalogo = true; if menu != nil { descarga.revisar() }; tReintento = Date().addingTimeInterval(1.5) }
+        if modo != "retry" { e.aviso = nil }
+        if !solo { e.grabando = .abriendo; e.ms = 0; publicar() }
+        if puerto == nil, let u = usb { abrir(u, forzar: !solo) }
         guard puerto != nil else { return falla(e.kode == .enUso ? .enUso : .noContesta) }
         if e.kode != .listo && e.kode != .viejo { sondear() }
         if modo == "start" && e.kode == .otraApp && !abrirMinutes() { return }
@@ -261,7 +279,7 @@ final class Motor {
         // el sonido primero, que tarda unas décimas; el Kode espera
         let mez: Mezclador, seAcabo: () -> Bool, cerrar: () -> Void, cap: Captura?
         if let f = fuentes {
-            guard let r = f() else { return falla(.sinAudio) }
+            guard let r = f(aj) else { return falla(.sinAudio) }
             (mez, seAcabo, cerrar) = r; cap = nil
         } else {
             let a = aj
@@ -270,14 +288,14 @@ final class Motor {
             mez = Mezclador(reunion: c.reunion, micro: c.micro); seAcabo = { false }; cerrar = { c.parar() }; cap = c
         }
         let act = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "Recording a meeting")
-        defer { cerrar(); ProcessInfo.processInfo.endActivity(act); e.reunion = 0; e.tu = 0; publicar() }
+        defer { cerrar(); ProcessInfo.processInfo.endActivity(act); e.reunion = 0; e.tu = 0; e.sinSonido = false; publicar() }
         _ = cap
         let copia = carpetaCopia?()
         defer { copia?.cerrar() }
         puerto?.exclusivo(true)
         defer { puerto?.exclusivo(false) }
-        medidas = Medidas()
-        if e.kode == .listo && !soloAdpcm { pcm(modo, mez, seAcabo, copia) } else { adpcm(mez, seAcabo, copia) }
+        medidas = Medidas(); e.sinSonido = false
+        if e.kode == .listo && !soloAdpcm { pcm(modo, mez, seAcabo, copia) } else { reintentar = false; adpcm(mez, seAcabo, copia) }
         medidas.acoplo = mez.acoplo
         tSonda = .distantPast
     }
@@ -316,13 +334,22 @@ final class Motor {
         let s = Date().timeIntervalSince(t0)
         e.reunionMuda = s > 8 && m.reunion != nil && m.reunion!.estado.pico == 0
         e.micMudo = s > 8 && m.micro != nil && m.micro!.estado.pico == 0
+        if let r = m.reunion {
+            // solo si no ha llegado nada desde el principio: una llamada con todos callados también son ceros
+            if r.sonoras > 0 { e.sinSonido = false }
+            else if s > 8 {
+                if Date().timeIntervalSince(tSonando) > 1 { tSonando = Date(); haySonando = sonando() }
+                e.sinSonido = haySonando        // si no suena nada, el silencio es de verdad
+            }
+        }
         medidas.segundos = s
     }
 
     private func pcm(_ modo: String, _ mez: Mezclador, _ seAcabo: () -> Bool, _ copia: CopiaWav?) {
         guard let p = puerto else { return }
-        guard case .ok = p.orden("function name=\"mx_pcm\" arg=\"\(modo)\"", espera: 2) else {
-            if modo == "call" { return }                  // el Kode ya no esperaba: sigue con su micro, y así se ve
+        let solo = modo == "call" || modo == "retry"
+        guard case .ok = p.orden("function name=\"mx_pcm\" arg=\"\(modo == "retry" ? "switch" : modo)\"", espera: 2) else {
+            if solo { return }                            // el Kode ya no esperaba: sigue con su micro, y se le vuelve a pedir con «switch»
             return falla(.noDisponible)
         }
         var ventana = 0
@@ -336,11 +363,11 @@ final class Motor {
         medidas.formato = "pcm16"
         log("PCM de 16 bits, ventana \(ventana)")
 
-        let base = modo == "start" ? 0 : faseMs, t0 = Date()
+        let base = modo == "start" ? 0 : faseMs + Int(Date().timeIntervalSince(faseT) * 1000), t0 = Date()
         let LARGO = Trama.muestras * 2 + 8
         var pend = [Int16](), cola = [[UInt8]](), medio = ArraySlice<UInt8>()
         var seq = 0, mandadas = 0, vistas = 0, fin: String?, pidio: Trama.Tipo?, tPidio = Date(), cedo: DispatchSemaphore?, adios = false, tVista = Date()
-        e.grabando = .conMac; e.adpcm = false
+        e.grabando = .conMac; e.adpcm = false; e.aviso = nil; e.conMicro = mez.micro != nil; reintentar = false
         while p.vivo && fin == nil {
             let nuevo = mez.sacar()
             if pidio == nil {
@@ -395,6 +422,7 @@ final class Motor {
         }
         log("fin: \(fin ?? (p.vivo ? "?" : "sin cable"))")
         e.grabando = .no
+        reintentar = fin == "cut" && cedo == nil || fin == "busy" || fin == "timeout"      // se cayó sin que nadie lo pidiera
         switch fin {
         case "stop": e.aviso = .paradaEnKode; faseKode = "idle"
         case "done": e.aviso = .guardada; faseKode = "idle"
@@ -428,7 +456,7 @@ final class Motor {
         let L = 128, t0 = Date()
         var pend = [Int16](), flujo = [UInt8](), indice = 0, seq = 0, enVuelo = 0
         var fin: Aviso?, para = false, cedo: DispatchSemaphore?, adios = false
-        e.grabando = .conMac; e.adpcm = true
+        e.grabando = .conMac; e.adpcm = true; e.conMicro = mez.micro != nil
         while p.vivo && fin == nil {
             let nuevo = mez.sacar()
             copia?.escribir(nuevo)

@@ -31,16 +31,22 @@ final class Modelo: ObservableObject {
     @Published var copia: Bool { didSet { guardar("copia", copia) } }
     @Published var carpeta: Data? { didSet { guardar("carpeta", carpeta) } }
     @Published var hecho: Bool { didSet { guardar("bienvenida", hecho) } }
-    @Published var audioOk: Bool { didSet { guardar("audioOk", audioOk) } }
+    @Published var audioOk: Bool { didSet { guardar("audioOk", audioOk); if audioOk { guardar("audioFirma", Firma.mia) } } }
     @Published var bajar: Bool { didSet { guardar("bajar", bajar) } }
     @Published var catalogar: Bool { didSet { guardar("catalogar", catalogar) } }
     @Published var biblioteca: String { didSet { guardar("biblioteca", biblioteca) } }
     @Published var hayAgente = false
+    @Published var voces: Bool?                   // nil: esta app no lleva el que las distingue; false: falta el modelo
+    @Published var panelALaVista = true           // la ola solo anda si se ve
     var avisado: Bool { didSet { guardar("avisado", avisado) } }
 
     let motor = Motor()
     var alEstado: (() -> Void)?
     var alAcabarMal: (() -> Void)?
+    var alAvisar: ((Alerta) -> Void)?
+    private var vigia = Vigia()
+    @Published var avisos = Permiso.sinPedir                // notificaciones
+    var pedirAvisos: () -> Void = {}
     private let deVerdad: Bool
 
     init(deVerdad: Bool = true) {
@@ -49,7 +55,9 @@ final class Modelo: ObservableObject {
         d.register(defaults: ["conMicro": true, "escuchar": true, "bajar": true, "catalogar": false, "biblioteca": NSHomeDirectory() + "/Documents/Minutes"])
         conMicro = d.bool(forKey: "conMicro"); micUid = d.string(forKey: "micUid"); escuchar = d.bool(forKey: "escuchar")
         kode = d.string(forKey: "kode"); copia = d.bool(forKey: "copia"); carpeta = d.data(forKey: "carpeta")
-        hecho = d.bool(forKey: "bienvenida"); audioOk = d.bool(forKey: "audioOk"); avisado = d.bool(forKey: "avisado")
+        hecho = d.bool(forKey: "bienvenida")
+        // un permiso dado a la versión de antes puede haberse perdido al actualizar: macOS lo ata a la firma
+        audioOk = d.bool(forKey: "audioOk") && d.string(forKey: "audioFirma") == Firma.mia; avisado = d.bool(forKey: "avisado")
         bajar = d.bool(forKey: "bajar"); catalogar = d.bool(forKey: "catalogar"); biblioteca = d.string(forKey: "biblioteca") ?? ""
     }
 
@@ -64,10 +72,24 @@ final class Modelo: ObservableObject {
         pasarAjustes()
         motor.alCambiar = { e in DispatchQueue.main.async { MainActor.assumeIsolated { self.llega(e) } } }
         motor.empezar()
+        guard deVerdad else { return }
+        // el diálogo de macOS sale solo: una reinstalación puede perder el permiso sin que nadie se entere
+        if hecho && conMicro && micPermiso == .sinPedir { pedirMicro() }
+        // quien lo da en Ajustes no avisa a la app: mientras falte, se mira de vez en cuando
+        vigilaMic = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let yo = self, yo.sinMic, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+                yo.mirarPermisos()
+            }
+        }
     }
+    private var vigilaMic: Timer?
+    /// Quiere el micro y macOS no se lo da: se graba solo lo que suena en el Mac.
+    var sinMic: Bool { conMicro && micPermiso != .si }
 
     private func pasarAjustes() {
-        motor.poner(Ajustes(conMicro: conMicro, microUid: micUid, escuchar: escuchar, kode: kode, biblioteca: hecho && bajar && !biblioteca.isEmpty ? URL(fileURLWithPath: biblioteca, isDirectory: true) : nil, catalogar: catalogar, permitido: hecho && (!conMicro || micPermiso == .si)))
+        let p = Ajustes.permisos(hecho: hecho, quiereMicro: conMicro, micro: micPermiso)
+        motor.poner(Ajustes(conMicro: p.conMicro, microUid: micUid, escuchar: escuchar, kode: kode, biblioteca: hecho && bajar && !biblioteca.isEmpty ? URL(fileURLWithPath: biblioteca, isDirectory: true) : nil, catalogar: catalogar, permitido: p.permitido))
         let datos = copia ? carpeta : nil
         motor.carpetaCopia = { datos.flatMap { Modelo.abrirCopia($0) } }
     }
@@ -81,7 +103,9 @@ final class Modelo: ObservableObject {
         }
         if e.grabando == .no { recuerda = false }
         alEstado?()
-        if let a = e.aviso, a != antes.aviso, a != .guardada, a != .paradaEnKode { alAcabarMal?() }
+        // lo de grabar con el Kode sin haberlo pedido lo dice el vigía, una vez; lo demás, el panel
+        if let x = vigia.mira(e, elegido: !escuchar) { alAvisar?(x) }
+        if let a = e.aviso, a != antes.aviso, ![.guardada, .paradaEnKode, .faltaPermiso, .desenchufadoSigue, .sigueEnKode, .dormido].contains(a), !(a == .sinAudio && e.grabando == .conMicro) { alAcabarMal?() }
     }
 
     // MARK: Lo que se pulsa
@@ -107,10 +131,14 @@ final class Modelo: ObservableObject {
         inicioPendiente = SMAppService.mainApp.status == .requiresApproval
         entradas = Dispositivos.entradas()
         hayAgente = Herramientas.buscar() != nil
+        voces = Voces.programa == nil ? nil : Voces.buscar() != nil
         nombreMic = Microfono.cual(micUid).flatMap { Dispositivos.nombre($0) } ?? "None"
         pasarAjustes()
     }
+    /// El botón «Turn on my mic»: sin pedir, el diálogo de macOS; denegado, Ajustes en su sitio.
+    func activarMic() { if micPermiso == .no { abrirAjustes("Privacy_Microphone") } else { pedirMicro() } }
     func pedirMicro() {
+        guard deVerdad else { return }
         AVCaptureDevice.requestAccess(for: .audio) { _ in DispatchQueue.main.async { MainActor.assumeIsolated { self.mirarPermisos() } } }
     }
     func abrirAjustes(_ panel: String) {
@@ -201,9 +229,9 @@ final class Modelo: ObservableObject {
     var frase: (texto: String, tono: Tono) {
         switch estado.grabando {
         case .abriendo: return ("Getting your Kode ready…", .nada)
-        case .conMac: return (conMicro ? "Meeting audio and your mic" : "Meeting audio", .rojo)
+        case .conMac: return ("Recording this Mac", .rojo)
         case .cerrando: return ("Saving on your Kode…", .nada)
-        case .conMicro: return ("Your Kode is recording with its own mic", .rojo)
+        case .conMicro: return ("Not recording this Mac", .rojo)
         case .no: break
         }
         switch estado.kode {
@@ -215,6 +243,15 @@ final class Modelo: ObservableObject {
         case .otraApp: return ("Kode connected. Record opens Minutes on it", .bien)
         case .viejo: return ("Ready, with an older version of Minutes", .ojo)
         case .listo: return ("Ready", .bien)
+        }
+    }
+
+    /// Grabando, qué entra.
+    var entra: String? {
+        switch estado.grabando {
+        case .conMac: return estado.conMicro ? "This Mac’s sound and your mic" : "This Mac’s sound"
+        case .conMicro: return "Only the Kode’s mic is on"
+        case .no, .abriendo, .cerrando: return nil
         }
     }
 
@@ -230,14 +267,18 @@ final class Modelo: ObservableObject {
         case .paradaEnKode: return ("Saved on your Kode", "\(t) recorded. It was stopped on the Kode.", true)
         case .tarjetaLlena: return ("Your Kode’s card is full", "Recording stopped at \(t). Everything up to there is saved.", false)
         case .falloTarjeta: return ("Your Kode couldn’t write to its card", "Recording stopped at \(t). Check that the card is in place.", false)
-        case .sigueEnKode: return ("Your Kode switched to its own mic", "The audio from this Mac stopped arriving. It’s still the same recording, with nothing lost.", false)
+        case .sigueEnKode: return ("This Mac’s sound stopped", "Press Record this Mac. It’s still the same recording.", false)
         case .desenchufadoSigue: return ("Kode unplugged", "It keeps recording with its own mic, in the same recording.", false)
         case .desenchufadoGuardado: return ("Kode unplugged", "Recording ended at \(t) and is saved. Update Minutes on your Kode to keep going without the cable.", false)
-        case .dormido: return ("This Mac went to sleep", estado.adpcm ? "The recording was closed and saved on your Kode." : "Your Kode kept recording with its own mic.", false)
+        case .dormido:
+            if estado.grabando == .conMicro { return ("This Mac went to sleep", "Press Record this Mac to get its sound again.", false) }
+            return ("This Mac went to sleep", estado.adpcm ? "The recording was closed and saved on your Kode." : "Your Kode kept recording with its own mic.", false)
         case .sinMinutes: return ("Minutes isn’t on your Kode", "Install it from apps.kode.diy, then try again.", false)
         case .noDisponible: return ("Your Kode can’t record right now", "Open Minutes on its home screen and check that it has a card with free space.", false)
-        case .sinAudio: return ("No audio from this Mac", "Check the permissions in Settings.", false)
-        case .faltaPermiso: return ("Your Kode is recording with its own mic", "Finish setting up Minutes for Mac to use this Mac’s audio.", false)
+        case .sinAudio:
+            if estado.grabando == .conMicro { return ("This Mac’s audio didn’t start", "Press Record this Mac to try again. If it fails, test the audio in Settings.", false) }
+            return ("No audio from this Mac", "Check the permissions in Settings.", false)
+        case .faltaPermiso: return ("Minutes isn’t set up yet", "Finish setting up to record this Mac’s sound.", false)
         case .noContesta: return ("Your Kode didn’t answer", "Unplug it, plug it back in and try again.", false)
         case .enUso: return ("Your Kode is busy", "Another app on this Mac is using it. Close it and try again.", false)
         }
