@@ -10,8 +10,8 @@
  *   --espera               al acabar la grabación, sale
  *   --tarjeta               hay grabaciones en $TARJETA: con Minutes abierta las da saca.c, el de verdad; en el menú, un file_get imitado
  *   --corta-bytes N         el cable se va tras N bytes de grabaciones     --rompe N   la línea N sale con un byte cambiado
- *   --lenta US              espera por línea de datos
- * Con -DVIEJO se compila contra el mx.c de Minutes 0.0.1.
+ *   --lenta US              espera por línea de datos     --rompe-voz   la primera trama «suma tu micro» llega rota
+ * Con -DVIEJO se compila contra el mx.c de Minutes 0.0.1. Con -DSINVOZ, contra el mx.c y el cose.c de antes de «can voice».
  */
 #include <errno.h>
 #include <sys/ttydefaults.h>
@@ -74,6 +74,9 @@ static int      fase;
 static cose_t   c;
 static int16_t  an_mic[COSE_ANILLO], an_mac[COSE_ANILLO];
 static bool     mac, llama, del_mac;
+#ifndef SINVOZ
+static bool     voz;
+#endif
 static int64_t  t_dato, t_llama;
 static void     pon_fase(int f) { fase = f; mx_fase((mx_fase_t)f, grabado()); }
 #endif
@@ -86,6 +89,9 @@ static void empieza(void)
     cose_iniciar(&c, an_mic, an_mac);
     if (!mx_abierto()) { mx_sesion_nueva(); }
     mac = false; del_mac = false; t_dato = 0; t_llama = 0;
+#ifndef SINVOZ
+    voz = false;
+#endif
     llama = mx_presente() && !mx_abierto();
     pon_fase(MX_LLAMA);
     if (!llama && !mx_abierto()) { pon_fase(MX_MIC); }
@@ -119,6 +125,10 @@ static void sesion(const char * parar)
         for (size_t i = 0U; i < 160U; i++) { x[i] = (i_mic < n_mic) ? mic[i_mic] : 0; i_mic++; }
         cose_mic(&c, x, 160U, ahora);
     }
+#ifndef SINVOZ
+    cose_voz(&c, mx_voz());
+    if (mx_voz() != voz) { voz = mx_voz(); fprintf(stderr, "VOZ %s %u ms\n", voz ? "si" : "no", (unsigned)grabado()); }
+#endif
     if (mx_fin()) { parar = "done"; }
     if (mx_abierto() && !mac && parar == NULL) { mac = true; t_dato = ahora; cose_mac_abrir(&c, MX_RETRASO_US); }
     if (mac) {
@@ -273,13 +283,14 @@ static void linea(char * l)
 
 int main(int n, char ** v)
 {
-    int boton = -1, parar = -1, corta = -1, llena = -1, dura = 60000; bool espera = false, menu = false, serie = false;
+    int boton = -1, parar = -1, corta = -1, llena = -1, dura = 60000; bool espera = false, menu = false, serie = false, rompe_voz = false;
     for (int i = 1; i < n; i++) {
 #define OP(s) (strcmp(v[i], s) == 0)
         if (OP("--wav")) { ruta = v[++i]; } else if (OP("--boton")) { boton = atoi(v[++i]); } else if (OP("--parar")) { parar = atoi(v[++i]); }
         else if (OP("--corta")) { corta = atoi(v[++i]); } else if (OP("--llena")) { llena = atoi(v[++i]); } else if (OP("--dura")) { dura = atoi(v[++i]); }
         else if (OP("--tarjeta")) { tarjeta = true; } else if (OP("--corta-bytes")) { corta_bytes = atol(v[++i]); } else if (OP("--rompe")) { rompe = atoi(v[++i]); }
         else if (OP("--lenta")) { lenta = atoi(v[++i]); } else if (OP("--espera")) { espera = true; } else if (OP("--serie")) { serie = true; } else if (OP("--menu")) { menu = true; } else if (OP("--sin-minutes")) { menu = true; hay_minutes = false; }
+        else if (OP("--rompe-voz")) { rompe_voz = true; }
         else if (OP("--mic")) {
             FILE * f = fopen(v[++i], "rb"); if (f == NULL) { return 2; }
             fseek(f, 0, SEEK_END); n_mic = (size_t)ftell(f) / 2U; rewind(f);
@@ -288,7 +299,9 @@ int main(int n, char ** v)
     }
     if (menu) { dentro = false; }
     int esclavo; char tty[128];
-    if (openpty(&amo, &esclavo, tty, NULL, NULL) != 0) { return 2; }
+    int abierto = -1;
+    for (int i = 0; i < 50 && abierto != 0; i++) { abierto = openpty(&amo, &esclavo, tty, NULL, NULL); if (abierto != 0) { usleep(20000); } }   /* con muchos a la vez, macOS falla alguno */
+    if (abierto != 0) { perror("openpty"); return 2; }
     fcntl(amo, F_SETFL, O_NONBLOCK);
     if (serie) {      /* IOSerialBSDClient.cpp: iflag, oflag y lflag a cero, TTYDEF_CFLAG, 9600. Se queda abierto para que no se pierdan */
         struct termios t; tcgetattr(esclavo, &t);
@@ -312,6 +325,9 @@ int main(int n, char ** v)
 #endif
         ) { k = read(amo, b, sizeof b); }
         if (k < 0) { k = 0; }
+        for (ssize_t i = 0; rompe_voz && crudo && i + 7 < k; i++) {   /* un byte del CRC cambiado: esa trama se pierde */
+            if (b[i] == 0xA5 && b[i + 1] == 0x5A && b[i + 2] == 4) { b[i + 6] ^= 1; rompe_voz = false; fprintf(stderr, "ROTA la de la voz\n"); }
+        }
         if (crudo) {
 #ifndef VIEJO
             if (!mx_raw_paso(b, (size_t)k, ms())) { crudo = false; nl = 0U; manda("kode> "); }

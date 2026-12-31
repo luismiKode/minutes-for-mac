@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Las pruebas de Minutes for Mac sin Kode, sin sonido y sin permisos: la app de verdad (su línea de comandos) contra un Kode de
-mentira que lleva los mx.c y cose.c de verdad (kode_host.c), en un pseudoterminal. Unos 45 s. Necesita numpy y scipy.
+mentira que lleva los mx.c y cose.c de verdad (kode_host.c), en un pseudoterminal. Alrededor de 1 min. Necesita numpy y scipy.
+Los auriculares y el micro del Mac son de mentira (--headphones): la Captura de verdad, con WAV en el sitio de las tarjetas.
 
   probar.py [caso...]     sin nada, todos. Compila lo que haga falta en ../build/pruebas
   MINUTES_APP=<ruta> probar.py     lo mismo con otra app, la de Windows (windows/Cli), sin lo que solo es de la de Mac
@@ -16,7 +17,8 @@ MAC = os.path.dirname(AQUI)
 MAIN = os.path.join(MAC, "kode")          # copia de los fuentes de Minutes que hablan con el Mac
 B = os.path.join(MAC, "build", "pruebas")
 DONDE = os.getcwd()
-os.makedirs(os.path.join(B, "v001"), exist_ok=True)
+SINVOZ = "v1.3-beta.1"         # la de antes de «can voice»: el Kode 0.0.9 y la app de Mac 1.3
+for d in ("v001", "sinvoz", "v13"): os.makedirs(os.path.join(B, d), exist_ok=True)
 os.chdir(B)
 
 OTRA = os.environ.get("MINUTES_APP")
@@ -33,10 +35,21 @@ def compilar():
     c = [AQUI + "/kode_host.c", AQUI + "/mx_prueba.c"]
     sh(*cc, "-I" + MAIN, '-DMETA_DIR=getenv("TARJETA")', *c, MAIN + "/saca.c", MAIN + "/cose.c", MAIN + "/cinta.c", "-lutil", "-o", "kode2")
     sh(*cc, "-DVIEJO", "-Iv001", *c, "v001/cinta.c", "-lutil", "-o", "kode1")
+    def de_git(donde, f):
+        t = subprocess.run(["git", "-C", MAC, "show", f"{SINVOZ}:{f}"], check=True, capture_output=True).stdout
+        d = donde + "/" + os.path.basename(f)
+        if not os.path.exists(d) or open(d, "rb").read() != t: open(d, "wb").write(t)
+        return d
+    if not OTRA:
+        for f in ("mx.c", "mx.h", "cose.c", "cose.h"): de_git("sinvoz", "kode/" + f)
+        sh(*cc, "-DSINVOZ", "-Isinvoz", "-I" + MAIN, '-DMETA_DIR=getenv("TARJETA")', *c, MAIN + "/saca.c", "sinvoz/cose.c", MAIN + "/cinta.c", "-lutil", "-o", "kode3")
     if OTRA:
         open("app2", "w").write(f'#!/bin/sh\nshift\nexec "{OTRA}" "$@"\n'); os.chmod("app2", 0o755); return
     sw = ["swiftc", "-swift-version", "5", "-target", os.uname().machine + "-apple-macos14.2", "-O"]
     if not os.path.exists("app1"): subprocess.run(sw + ["v001/main.swift", "-o", "app1"], check=True, stderr=subprocess.DEVNULL)
+    if not os.path.exists("app13"):
+        fu13 = subprocess.run(["git", "-C", MAC, "ls-tree", "--name-only", SINVOZ, "Sources/"], check=True, capture_output=True, text=True).stdout.split()
+        subprocess.run(sw + [de_git("v13", f) for f in fu13] + ["-o", "app13"], check=True, stderr=subprocess.DEVNULL)
     fu = sorted(os.path.join(MAC, "Sources", f) for f in os.listdir(MAC + "/Sources"))
     if not os.path.exists("app2") or any(os.path.getmtime(f) > os.path.getmtime("app2") for f in fu): sh(*sw, *fu, "-o", "app2")
 
@@ -84,7 +97,9 @@ class Kode:
     def __init__(k, exe, nombre, *a):
         k.wav = nombre + ".wav"; k.log = []
         k.p = subprocess.Popen(["./" + exe, "--wav", k.wav, "--espera", *map(str, a)], stderr=subprocess.PIPE, text=True)
-        k.tty = k.p.stderr.readline().split()[1]
+        linea = k.p.stderr.readline()
+        assert len(linea.split()) > 1, f"el Kode de mentira {exe} no arranca: {linea!r}, salida {k.p.poll()}"
+        k.tty = linea.split()[1]
         threading.Thread(target=lambda: [k.log.append(l.strip()) for l in k.p.stderr], daemon=True).start()
     def fin(k, t=40):
         try: k.p.wait(t)
@@ -92,7 +107,7 @@ class Kode:
         time.sleep(0.05); return "\n".join(k.log)
 
 def app(k, *a, exe="app2", t=45):
-    c = ["./app2", "--cli", "run", "--port", k.tty] if exe == "app2" else ["./app1", "run", "--port", k.tty]
+    c = ["./" + exe, "--cli", "run", "--port", k.tty] if exe != "app1" else ["./app1", "run", "--port", k.tty]
     r = subprocess.run(c + [str(x) for x in a], capture_output=True, text=True, timeout=t)
     s = r.stdout + r.stderr
     if OTRA:
@@ -289,6 +304,101 @@ def silencio():
     s = mudo("silencio")
     di("silencio", "No sound from this Mac" not in barras(s) and not alertas(s), "si no suena nada, el silencio no es un fallo")
 
+# ---- con auriculares, tu voz la pone el Kode ----
+
+def reglas():
+    def c(*a): return subprocess.run(["./app2", "--cli", *a], capture_output=True, text=True, check=True).stdout.strip()
+    ap = "AA-BB:output"
+    salidas = [     # transporte, fuente, terminales, uid, aparatos con entrada, ¿auriculares?
+        ("bltn", "ispk", "spkr", "BuiltInSpeakerDevice", "BuiltInMicrophoneDevice", "no"),
+        ("bltn", "ispk", "769", "BuiltInSpeakerDevice", "-", "no"),           # así los da este Mac: el 0x0301 de USB
+        ("bltn", "hdpn", "-", "BuiltInHeadphoneOutputDevice", "-", "yes"),
+        ("bltn", "-", "hdph", "BuiltInHeadphoneOutputDevice", "-", "yes"),
+        ("blue", "-", "hdph", ap, "-", "yes"),
+        ("blue", "-", "-", ap, "AA-BB:input", "yes"),                          # sin tipo: tiene micro el mismo aparato
+        ("blea", "-", "0", ap, "BuiltInMicrophoneDevice,AA-BB:input", "yes"),
+        ("blue", "-", "-", ap, "BuiltInMicrophoneDevice", "no"),               # un altavoz Bluetooth sin micro
+        ("blue", "-", "spkr", ap, "AA-BB:input", "no"),                        # un altavoz con micro: manda el tipo
+        ("usb ", "-", "770", "u1", "-", "yes"), ("usb ", "-", "1026", "u1", "u1", "yes"), ("usb ", "-", "hmic", "u1", "u1", "yes"),
+        ("usb ", "-", "769", "u1", "u1", "no"), ("usb ", "-", "-", "u1", "u1", "no"), ("hdmi", "-", "hdmi", "m1", "-", "no"),
+    ]
+    mal = [s for s in salidas if c("output", *s[:5]) != s[5]]
+    di("reglas", not mal, f"{len(salidas)} salidas: auriculares o no" + (f"; fallan {mal}" if mal else ""))
+    voces = [("yes", "-", "yes", "yes", "yes"), ("no", "-", "yes", "yes", "no"), ("yes", "usb1", "yes", "yes", "no"), ("yes", "-", "no", "yes", "no"), ("yes", "-", "yes", "no", "no")]
+    mal = [v for v in voces if c("voice", *v[:4]) != v[4]]
+    di("reglas", not mal, "la voz del Kode: quiere micro, en automático, el Kode sabe y auriculares" + (f"; fallan {mal}" if mal else ""))
+
+def trozos(x, f):
+    """Cuánto hay de ese tono cada 100 ms."""
+    return np.array([energia(x[i:i + 1600], f) for i in range(0, len(x) - 1599, 1600)])
+
+def auri(caso, *a, kode="kode2", exe="app2", kode_a=(), mic="t2000.wav", segs=8):
+    k = Kode(kode, caso, "--serie", "--mic", "k500.raw", *kode_a)
+    s = app(k, "--meeting", "t1000.wav", "--mic", mic, "--seconds", segs, *a, exe=exe); l = k.fin(); return s, l, lee(k.wav)
+def tonos(x):     # reunión, micro del Mac, micro del Kode, sin el primer segundo ni el último
+    y = x[16000:-8000]; return energia(y, 1000), energia(y, 2000), energia(y, 500)
+def dice(x): r, m, k = tonos(x); return f"reunión {r:.0f}, micro del Mac {m:.0f}, micro del Kode {k:.0f} dB"
+
+def voz_kode():
+    k = Kode("kode2", "voz_kode", "--serie", "--mic", "voz-kode.raw")
+    s = app(k, "--meeting", "voz-reunion.wav", "--mic", "t2000.wav", "--headphones", "yes", "--seconds", 21); l = k.fin(); x = lee(k.wav)
+    nivel = lambda a, b: db(np.percentile([np.mean(x[i:i + 800] ** 2) for i in range(int(a * 16000), int(b * 16000), 800)], 80))
+    r, y = nivel(5, 9.5), nivel(17, 20.5)
+    di("voz_kode", "VOZ si" in l and "kode voice: yes" in s and "ACABA done" in l and "huecos=0 desbordes=0" in l, f"auriculares y Kode nuevo: {l.splitlines()[-1]}")
+    di("voz_kode", abs(r - y) < 6 and y > -30, f"reunión a -30 dBFS y micro del Kode a -40: en la grabación {r:.0f} y {y:.0f} dBFS")
+    di("voz_kode", "mac mic: open" not in s and energia(x[16000:], 2000) < -60, f"el Mac no abre ningún micro: {energia(x[16000:], 2000):.0f} dB de su tono")
+
+def voz_sin_permiso():
+    s, l, x = auri("voz_sin_permiso", "--headphones", "yes", "--no-mic-permission", "--wait-call", kode_a=("--boton", 500, "--rompe-voz"), segs=8)
+    r, m, v = tonos(x[32000:])
+    di("voz_sin_permiso", "ROTA" in l and "VOZ si" in l and r > -35 and v > -35 and m < -60 and "mac mic: open" not in s, f"botón azul, sin permiso de micro y la primera orden rota: hay voz; {dice(x[32000:])}")
+
+def kode_sin_voz():
+    s, l, x = auri("kode_sin_voz", "--headphones", "yes", kode="kode3")
+    r, m, v = tonos(x)
+    di("kode_sin_voz", r > -35 and m > -35 and v < -55 and "mac mic: open" in s and "kode voice: yes" not in s and "ACABA done" in l and "huecos=0 desbordes=0" in l, f"Kode sin «can voice»: el Mac usa su micro como antes; {dice(x)}")
+    s, l, x = auri("kode_sin_voz_1", "--headphones", "yes", kode="kode1")
+    r, m, v = tonos(x)
+    di("kode_sin_voz", r > -35 and m > -35 and v < -55 and "mac mic: open" in s and "adpcm" in s, f"Kode 0.0.1: igual; {dice(x)}")
+
+def mac_13():
+    s, l, x = auri("mac_13", exe="app13")
+    r, m, v = tonos(x)
+    di("mac_13", "guardada" in s and "FUENTE mac" in l and "ACABA done" in l and "huecos=0 desbordes=0" in l and "VOZ si" not in l, f"app 1.3 con el Kode nuevo: {l.splitlines()[-1]}")
+    di("mac_13", r > -35 and m > -35 and v < -55, dice(x))
+
+def micro_elegido():
+    s, l, x = auri("micro_elegido", "--headphones", "yes", "--mic-uid", "USB-mic")
+    r, m, v = tonos(x)
+    di("micro_elegido", r > -35 and m > -35 and v < -55 and "mac mic: open" in s and "VOZ si" not in l, f"con un micro elegido a mano manda ese; {dice(x)}")
+
+def quita_y_pone():
+    s, l, x = auri("quita_y_pone", "--headphones", "0:yes,4:no,8.5:yes", segs=13)     # los tonos duran 14 s
+    r, m, v = trozos(x, 1000), trozos(x, 2000), trozos(x, 500)
+    hay_m, hay_k = m > -40, v > -40
+    def tramo(a, b, q): return bool(np.all(q[int(a * 10):int(b * 10)]))
+    di("quita_y_pone", s.count("mac mic: open") == 1 and "ACABA done" in l and "huecos=0 desbordes=0" in l, f"se quita y se pone los auriculares: {l.splitlines()[-1]}")
+    di("quita_y_pone", tramo(1, 3.5, hay_k & ~hay_m) and tramo(5.5, 8, hay_m & ~hay_k) and tramo(10, 12.5, hay_k & ~hay_m),
+       "Kode, micro del Mac, Kode: " + "".join("2" if a and b else "M" if a else "K" if b else "." for a, b in zip(hay_m, hay_k)))
+    dos, nada = int(np.sum(hay_m & hay_k)), int(np.sum(~hay_m & ~hay_k & (np.arange(len(m)) > 5) & (np.arange(len(m)) < len(m) - 3)))
+    di("quita_y_pone", dos <= 5 and nada <= 8 and np.all(r[10:-5] > -40), f"voz doble {dos / 10:.1f} s, sin ninguna {nada / 10:.1f} s en total; la reunión no se corta")
+
+def costura(caso, l, x, que):
+    """La voz del Kode sigue de 20 en 20 ms, de la mezcla al micro a secas: ni un hueco."""
+    v = np.array([energia(x[i:i + 320], 500) for i in range(4800, len(x) - 1600, 320)])
+    mudos = int(np.sum(v < -40))
+    di(caso, "VOZ si" in l and len(v) > 100 and mudos == 0, f"{que}: {mudos} trozos sin voz de {len(v)}, el más flojo {v.min():.0f} dB")
+
+def voz_costuras():
+    k = Kode("kode2", "voz_cable", "--serie", "--corta", 4000, "--parar", 8000, "--mic", "k500.raw")
+    app(k, "--meeting", "t1000.wav", "--headphones", "yes"); l = k.fin()
+    costura("voz_costuras", l, lee(k.wav), "cable fuera a mitad")
+    k = Kode("kode2", "voz_matada", "--parar", 7000, "--mic", "k500.raw")
+    q = subprocess.Popen(["./app2", "--cli", "run", "--port", k.tty, "--meeting", "t1000.wav", "--headphones", "yes"], stdout=subprocess.DEVNULL); time.sleep(4); q.kill(); q.wait(); l = k.fin()
+    costura("voz_costuras", l, lee(k.wav), "la app se cierra de golpe")
+    s, l, x = auri("voz_para", "--headphones", "yes", segs=6)
+    costura("voz_costuras", l, x, "parar desde el Mac, hasta el final")
+
 # ---- traer las grabaciones ----
 
 def tarjeta(nombre, n=4, kb=260, vieja=0):
@@ -382,9 +492,11 @@ if __name__ == "__main__":
     e = signal.fftconvolve(E_REUNION, sala)[:len(E_REUNION)] * 10 ** (-8 / 20); wav("em.wav", E_REUNION, hz); wav("ey.wav", E_YO + e + r.normal(size=len(e)) * 3e-4, hz)
     a, b = voz(25, hz, 6, -38), voz(25, hz, 7, -14); a[10 * hz:20 * hz] = 0; b[:10 * hz] = 0; a[20 * hz:] *= 25
     wav("nm.wav", np.clip(a, -1, 1), hz); wav("ny.wav", np.clip(b, -1, 1), hz)
+    a, b = voz(23, hz, 11, -30), voz(23, 16000, 12, -40); a[10 * hz:] = 0; b[:11 * 16000] = 0
+    wav("voz-reunion.wav", a, hz); np.clip(np.round(b * 32767), -32768, 32767).astype("<i2").tofile("voz-kode.raw")
     print(f"compilado en {time.time() - t0:.0f} s"); t0 = time.time()
-    casos = [pcm, adpcm, app_vieja, llamada, sin_app, cable, matada, cambio, cambio_tarde, enchufar, parar_kode, llena, menu, sin_minutes, convivir, ocupado, dormir, eco, niveles, bajar, cortes_minutes, cortes_menu, app_muerta, agente, con_el_mac, sin_permiso, sin_captura, elegido, desenchufe, sin_sonido, silencio, sin_micro, con_micro, sin_micro_desde_el_mac, mac_tarda, falla_un_rato]
-    if OTRA: casos = [c for c in casos if c not in (adpcm, app_vieja, convivir, ocupado, bajar, cortes_minutes, cortes_menu, app_muerta, agente, cambio_tarde, con_el_mac, sin_permiso, sin_captura, elegido, desenchufe, sin_sonido, silencio, sin_micro, con_micro, sin_micro_desde_el_mac, mac_tarda, falla_un_rato)]
+    casos = [pcm, adpcm, app_vieja, llamada, sin_app, cable, matada, cambio, cambio_tarde, enchufar, parar_kode, llena, menu, sin_minutes, convivir, ocupado, dormir, eco, niveles, bajar, cortes_minutes, cortes_menu, app_muerta, agente, con_el_mac, sin_permiso, sin_captura, elegido, desenchufe, sin_sonido, silencio, sin_micro, con_micro, sin_micro_desde_el_mac, mac_tarda, falla_un_rato, reglas, voz_kode, voz_sin_permiso, kode_sin_voz, mac_13, micro_elegido, quita_y_pone, voz_costuras]
+    if OTRA: casos = [c for c in casos if c not in (adpcm, app_vieja, convivir, ocupado, bajar, cortes_minutes, cortes_menu, app_muerta, agente, cambio_tarde, con_el_mac, sin_permiso, sin_captura, elegido, desenchufe, sin_sonido, silencio, sin_micro, con_micro, sin_micro_desde_el_mac, mac_tarda, falla_un_rato, reglas, voz_kode, voz_sin_permiso, kode_sin_voz, mac_13, micro_elegido, quita_y_pone, voz_costuras)]
     if len(sys.argv) > 1: casos = [c for c in casos if c.__name__ in sys.argv[1:]]
     def corre(c):
         try: c()

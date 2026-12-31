@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // La línea de comandos, para las pruebas. No arranca la app ni pide permisos:
-//   "Minutes for Mac" --cli devices
+//   "Minutes for Mac" --cli devices                                  los Kode, y la salida de audio (solo la mira)
 //   "Minutes for Mac" --cli run --port <tty> [--meeting m.wav] [--mic y.wav] [--flat] [--adpcm] [--wait-call | --switch] [--seconds N] [--sleep N] [--copy c.wav] [-v]
+//       (y los auriculares, con la Captura de verdad y los WAV en el sitio de las tarjetas: --headphones yes | no | 0:yes,4:no,8:yes,
+//        a los segundos de grabación; con --mic-uid U hay un micro elegido a mano)
+//   "Minutes for Mac" --cli output <transporte> <fuente|-> <terminales|-> <uid> <uids con entrada|->    ¿es eso unos auriculares?
+//   "Minutes for Mac" --cli voice <quiere micro> <micUid|-> <el Kode sabe> <auriculares>               ¿pone tu voz el Kode?
 //       (y para los fallos: --no-mic-permission --not-allowed --no-capture --fail-capture N --slow-capture ms --no-listen --playing)
 //   "Minutes for Mac" --cli mix --meeting m.wav --mic y.wav --copy c.wav [--flat]
 //   "Minutes for Mac" --cli render <carpeta>
@@ -41,6 +45,21 @@ enum Ordenes {
             let k = kodesEnchufados()
             if k.isEmpty { print("no Kode connected") }
             for d in k { print("\(d.puerto)  \(d.serie)") }
+            if let s = Dispositivos.salida() {
+                func t(_ n: UInt32) -> String { String(bytes: [24, 16, 8, 0].map { UInt8(n >> UInt32($0) & 255) }, encoding: .ascii).flatMap { $0.allSatisfy { $0.isLetter || $0 == " " } ? $0 : nil } ?? String(n) }
+                print("output: transport \(t(s.transporte)), source \(s.fuente.map(t) ?? "-"), terminals \(s.terminales.map(t).joined(separator: ",")), headphones \(sonAuriculares(s) ? "yes" : "no")")
+            }
+            return 0
+        case "output":
+            guard a.count == 5 else { return 64 }
+            func n(_ x: String) -> UInt32? { UInt32(x) ?? (x.utf8.count == 4 ? x.utf8.reduce(0) { $0 << 8 | UInt32($1) } : nil) }
+            let l = { (x: String) -> [String] in x == "-" ? [] : x.components(separatedBy: ",") }
+            guard let t = n(a[0]) else { return 64 }
+            print(sonAuriculares(Salida(transporte: t, fuente: n(a[1]), terminales: l(a[2]).compactMap(n), uid: a[3], conEntrada: l(a[4]))) ? "yes" : "no")
+            return 0
+        case "voice":
+            guard a.count == 4 else { return 64 }
+            print(vozDelKode(quiereMicro: a[0] == "yes", micUid: a[1] == "-" ? nil : a[1], kodeSabe: a[2] == "yes", auriculares: a[3] == "yes") ? "yes" : "no")
             return 0
         case "render":
             return MainActor.assumeIsolated { Laminas.dibujar(en: a.first ?? ".") }
@@ -102,9 +121,24 @@ enum Ordenes {
             // para probar los avisos: sin poder capturar, sin la bienvenida, sin permiso de micro, con el botón azul sin usar el Mac y con «algo sonando»
             if a.contains("--no-capture") { motor.fuentes = { _ in nil } }
             motor.sonando = { a.contains("--playing") }
+            // los auriculares: nunca los de este Mac, que las pruebas no dependan de lo que tenga puesto
+            var t0Auri: Date?; let la = NSLock()
+            let cuando: [(Double, Bool)] = (valor("--headphones") ?? "no").components(separatedBy: ",").map {
+                let p = $0.components(separatedBy: ":"); return p.count == 2 ? (Double(p[0]) ?? 0, p[1] == "yes") : (0, p[0] == "yes")
+            }
+            motor.auriculares = {
+                la.lock(); defer { la.unlock() }
+                let s = t0Auri.map { Date().timeIntervalSince($0) } ?? 0
+                return cuando.last { $0.0 <= s }?.1 ?? false
+            }
+            if valor("--headphones") != nil, let r = reunion, let r {
+                motor.fuentes = nil
+                motor.falsas = (mac: { MacDeWav(r.x, hz: r.hz, $0) },
+                                mic: { MicDeWav(mic.flatMap { $0 }?.x ?? [], hz: mic.flatMap { $0 }?.hz ?? 16000, $0) })
+            }
             let elegido = a.contains("--no-listen")
             let permisos = Ajustes.permisos(hecho: !a.contains("--not-allowed"), quiereMicro: true, micro: a.contains("--no-mic-permission") ? .sinPedir : .si)
-            motor.poner(Ajustes(conMicro: permisos.conMicro, escuchar: !elegido, permitido: permisos.permitido))
+            motor.poner(Ajustes(conMicro: permisos.conMicro, microUid: valor("--mic-uid"), escuchar: !elegido, permitido: permisos.permitido))
             var vigia = Vigia(), barra = Barra.sinKode
             var ult = Estado(), empezo = false, acabo = false
             let l = NSLock()
@@ -112,11 +146,12 @@ enum Ordenes {
                 l.lock(); defer { l.unlock() }
                 if e.kode != ult.kode { print("kode: \(e.kode)") }
                 if e.grabando != ult.grabando { print("recording: \(e.grabando) at \(e.ms) ms") }
+                if e.vozKode != ult.vozKode { print("kode voice: \(e.vozKode ? "yes" : "no") at \(e.ms) ms") }
                 if let v = e.aviso, v != ult.aviso { print("notice: \(v)") }
                 let q = Barra.de(e)
                 if q != barra { barra = q; print("bar: \(q.titulo(e.ms))") }
                 if let x = vigia.mira(e, elegido: elegido) { print("alert: \(x.clase.rawValue): \(x.detalle)") }
-                if e.grabando == .conMac { empezo = true }
+                if e.grabando == .conMac && !empezo { empezo = true; la.lock(); t0Auri = Date(); la.unlock() }
                 if empezo && (e.grabando == .no || e.grabando == .conMicro) { acabo = true }
                 if e.aviso != nil && !empezo && e.grabando == .no { acabo = true }
                 ult = e

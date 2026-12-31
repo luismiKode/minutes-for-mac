@@ -40,7 +40,7 @@ enum Adpcm {
 
 enum Trama {
     static let muestras = 512          // 32 ms, 1024 bytes
-    enum Tipo: UInt8 { case audio = 1, parar = 2, meVoy = 3 }
+    enum Tipo: UInt8 { case audio = 1, parar = 2, meVoy = 3, sumaMicro = 4, sinMicro = 5 }
 
     static func crc(_ d: ArraySlice<UInt8>) -> UInt16 {
         var c: UInt16 = 0xFFFF

@@ -6,7 +6,7 @@ The computer companion for **Minutes**, the meeting recorder for the [Kode Dot](
 
 | | Download | State |
 |---|---|---|
-| **Mac** | [DMG](../../releases/tag/v1.3-beta.1) | Beta. Tried on one Mac with Apple silicon, never on an Intel Mac |
+| **Mac** | [DMG](../../releases/tag/v1.4-beta.1) | Beta. Tried on one Mac with Apple silicon, never on an Intel Mac |
 | **Windows** | [EXE](../../releases/tag/windows-v0.1-beta.1) | **Untested beta.** Never tried with a real Kode or in a real meeting |
 
 Make a short test recording before you rely on either. If something fails, or if it works, [tell us](../../issues). Everything here is open source: read it, fix it and send a pull request.
@@ -59,7 +59,7 @@ dotnet publish windows/App -c Release -o out
 
 ## Install
 
-Download the [DMG](../../releases/tag/v1.3-beta.1). This version isn't notarized by Apple yet, so your Mac blocks it once:
+Download the [DMG](../../releases/tag/v1.4-beta.1). This version isn't notarized by Apple yet, so your Mac blocks it once:
 
 1. Open the DMG and drag Minutes for Mac onto Applications. Open it from there and close the warning.
 2. Go to System Settings > Privacy & Security, scroll down to Security and click **Open Anyway**. The button is there for about an hour after you try to open the app.
@@ -75,6 +75,7 @@ The app then asks for two permissions: your microphone, and recording the audio 
 - If you unplug the Kode, or your Mac goes to sleep, it keeps recording with its own mic, in the same recording.
 - If you connect the Kode in the first 10 seconds of a recording, the Mac joins in. Later than that nothing changes: click **Record this Mac** if you want it.
 - Your headphones keep their sound and volume. Bluetooth headphones aren't switched to call mode unless your meeting is already using their mic.
+- **With headphones on, your voice comes from the Kode's mic.** This Mac opens no microphone, so your call keeps it to itself. Keep your Kode close to you. It changes by itself if you take them off or put them on halfway. It needs **Minutes 0.0.10 or later** on your Kode; with an older one, or if you pick a microphone in Settings, this Mac uses its own mic. New in 1.4, and not tried yet with real headphones in a real call.
 - Your mic is an extra. Without permission for it, this Mac's sound is recorded all the same, the panel says "Your mic is off" and **Turn on my mic** asks for it. A mic you allow during a recording joins from the next one.
 
 ### This Mac, or the Kode's mic

@@ -92,7 +92,18 @@ private final class Lector {
     }
 }
 
-final class AudioDelMac: @unchecked Sendable {
+/// Lo que Captura abre y cierra. Las pruebas ponen WAV en su sitio.
+protocol SonidoDelMac: AnyObject {
+    func empezar(conSalida: Bool) throws
+    func parar()
+}
+protocol EntradaDeVoz: AnyObject {
+    var dev: AudioObjectID { get }
+    func empezar(_ uid: String?) throws
+    func parar()
+}
+
+final class AudioDelMac: SonidoDelMac, @unchecked Sendable {
     private var tap = NADA, agregado = NADA, lector: Lector?
     let pista: Pista
     init(_ p: Pista) { pista = p }
@@ -130,7 +141,7 @@ final class AudioDelMac: @unchecked Sendable {
     }
 }
 
-final class Microfono {
+final class Microfono: EntradaDeVoz {
     private var lector: Lector?
     private(set) var dev = NADA
     let pista: Pista
@@ -159,22 +170,45 @@ final class Microfono {
 /// Las dos fuentes juntas, y rehacerlas cuando cambian los auriculares, la frecuencia o el micro por defecto.
 final class Captura {
     let reunion: Pista?, micro: Pista?
-    private var mac: AudioDelMac?, mic: Microfono?
+    private var mac: SonidoDelMac?, mic: EntradaDeVoz?
     private let uid: String?
     private let cola = DispatchQueue(label: "minutes.dispositivos")
     private var avisos: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var pendiente: DispatchWorkItem?
     private var viva = true, conSalida = false, vistos = 0
     private(set) var falloMac: FalloAudio?, falloMic: FalloAudio?
+    /// ¿Ahora mismo tu voz la pone el Kode? Si es que sí, no se abre ni se consulta ningún micro.
+    private let quiereVoz: () -> Bool
+    private let falsa: Bool                  // pruebas: sin Core Audio que escuchar
+    private var voz = false                  // en `cola`
+    private let l = NSLock()
+    private var vozDicha = false, alAbrir: Int?, limite = Date.distantPast
 
-    init(conMicro: Bool, uid: String?) {
+    init(conMicro: Bool, uid: String?, quiereVoz: @escaping () -> Bool = { false }, falsas: (mac: (Pista) -> SonidoDelMac, mic: (Pista) -> EntradaDeVoz)? = nil) {
         reunion = Pista(margen: 45_000)
         micro = conMicro ? Pista(margen: 45_000) : nil
-        self.uid = uid
-        mac = AudioDelMac(reunion!)
-        mic = micro.map { Microfono($0) }
+        self.uid = uid; self.quiereVoz = quiereVoz; falsa = falsas != nil
+        mac = falsas?.mac(reunion!) ?? AudioDelMac(reunion!)
+        mic = micro.map { falsas?.mic($0) ?? Microfono($0) }
         cola.sync { montar() }
         vigilar()
+    }
+
+    /// Lo que se le dice al Kode. Al volver al micro del Mac sigue siendo que sí hasta que ese micro entrega (como mucho 1 s): así
+    /// no hay un rato sin nadie.
+    var vozKode: Bool {
+        l.lock(); defer { l.unlock() }
+        if let n = alAbrir, (micro?.estado.bloques ?? 0) == n, Date() < limite { return true }
+        alAbrir = nil
+        return vozDicha
+    }
+
+    /// Por si la salida ha cambiado sin avisar (la clavija no cambia el aparato por defecto).
+    func mirar() {
+        cola.async { [weak self] in
+            guard let yo = self, yo.viva, yo.pendiente == nil, yo.quiereVoz() != yo.voz else { return }
+            yo.rehacer(0, mac: false)
+        }
     }
 
     private func montar(mac tocaMac: Bool = true, mic tocaMic: Bool = true) {
@@ -184,19 +218,37 @@ final class Captura {
             do { try mac?.empezar(conSalida: conSalida) }
             catch { do { try mac?.empezar(conSalida: !conSalida); conSalida.toggle() } catch { falloMac = error as? FalloAudio } }
         }
-        if tocaMic, let mic { falloMic = nil; do { try mic.empezar(uid) } catch { falloMic = error as? FalloAudio } }
+        if tocaMic {
+            let antes = voz
+            voz = quiereVoz()
+            var bloques: Int?
+            if !voz, let mic {
+                falloMic = nil
+                let n = micro?.estado.bloques ?? 0
+                do { try mic.empezar(uid); if antes { bloques = n } } catch { falloMic = error as? FalloAudio }
+                vistosM = -1
+            }
+            l.lock(); vozDicha = voz; alAbrir = bloques; limite = Date().addingTimeInterval(1); l.unlock()
+        }
         escuchar()
     }
 
     private func escuchar() {
         dejarDeEscuchar()
-        var que: [(AudioObjectID, AudioObjectPropertySelector)] = [(SISTEMA, kAudioHardwarePropertyDefaultOutputDevice), (SISTEMA, kAudioHardwarePropertyDefaultInputDevice)]
-        if let m = mic?.dev, m != NADA { que += [(m, kAudioDevicePropertyNominalSampleRate), (m, kAudioDevicePropertyDeviceIsAlive)] }
-        // se está con otro mientras los auriculares descansan: en cuanto la reunión abra su micro, se pasa a él
-        if uid == nil, let m = mic?.dev, let d = Dispositivos.porDefecto(salida: false), d != m { que.append((d, kAudioDevicePropertyDeviceIsRunningSomewhere)) }
-        if let s = Dispositivos.porDefecto(salida: true) { que.append((s, kAudioDevicePropertyNominalSampleRate)) }
-        for (o, s) in que {
-            var d = dirAudio(s)
+        if falsa { return }
+        var que: [(AudioObjectID, AudioObjectPropertyAddress)] = [(SISTEMA, dirAudio(kAudioHardwarePropertyDefaultOutputDevice))]
+        if !voz {
+            que.append((SISTEMA, dirAudio(kAudioHardwarePropertyDefaultInputDevice)))
+            if let m = mic?.dev, m != NADA { que += [(m, dirAudio(kAudioDevicePropertyNominalSampleRate)), (m, dirAudio(kAudioDevicePropertyDeviceIsAlive))] }
+            // se está con otro mientras los auriculares descansan: en cuanto la reunión abra su micro, se pasa a él
+            if uid == nil, let m = mic?.dev, let d = Dispositivos.porDefecto(salida: false), d != m { que.append((d, dirAudio(kAudioDevicePropertyDeviceIsRunningSomewhere))) }
+        }
+        if let s = Dispositivos.porDefecto(salida: true) {
+            que.append((s, dirAudio(kAudioDevicePropertyNominalSampleRate)))
+            que.append((s, dirAudio(kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput)))       // la clavija
+        }
+        for (o, d) in que {
+            var d = d
             let b: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.rehacer(0.3) }
             if AudioObjectAddPropertyListenerBlock(o, &d, cola, b) == noErr { avisos.append((o, d, b)) }
         }
@@ -226,7 +278,7 @@ final class Captura {
             guard let yo = self, yo.viva else { return }
             let b = yo.reunion?.estado.bloques ?? 0, m = yo.micro?.estado.bloques ?? 0
             if yo.pendiente == nil {
-                if yo.micro != nil && m == yo.vistosM { yo.intentos += 1; yo.rehacer(0, mac: false) }
+                if !yo.voz && yo.micro != nil && m == yo.vistosM { yo.intentos += 1; yo.rehacer(0, mac: false) }
                 else if b == yo.vistos { yo.intentos += 1; yo.conSalida.toggle(); yo.rehacer(0, mic: false) }
                 else { yo.intentos = 0 }
             }
@@ -268,4 +320,22 @@ final class FuenteWav {
               (try? f.read(into: b)) != nil, let p = b.floatChannelData else { return nil }
         return (Array(UnsafeBufferPointer(start: p[0], count: Int(b.frameLength))), f.processingFormat.sampleRate)
     }
+}
+
+/// Para las pruebas de los auriculares: el audio del Mac y su micro desde WAV, dentro de la Captura de verdad. El WAV corre en el
+/// tiempo desde que se hizo: al reabrir se sigue por donde toca.
+class CanalDeWav {
+    private let x: [Float], hz: Double, pista: Pista, t0 = ahoraUs()
+    private var f: FuenteWav?
+    init(_ x: [Float], hz: Double, _ p: Pista) { self.x = x; self.hz = hz; pista = p }
+    func abrir() {
+        let desde = min(x.count, Int((ahoraUs() - t0) / 1e6 * hz))
+        f = FuenteWav(Array(x[desde...]), hz: hz, t0: ahoraUs(), a: pista)
+    }
+    func parar() { f?.parar(); f = nil }
+}
+final class MacDeWav: CanalDeWav, SonidoDelMac { func empezar(conSalida: Bool) throws { abrir() } }
+final class MicDeWav: CanalDeWav, EntradaDeVoz {
+    var dev: AudioObjectID { AudioObjectID(kAudioObjectUnknown) }
+    func empezar(_ uid: String?) throws { print("mac mic: open"); abrir() }
 }

@@ -33,6 +33,7 @@ typedef struct {
     char     fuente[8];      /* "mic" (el micro del Kode) o "mac" (todo o parte vino del Mac) */
     uint8_t  n_fuentes;      /* cambios de fuente: 0 en las de solo micro */
     struct { uint32_t ms; bool mac; } fuentes[META_FUENTES_MAX];
+    bool     voz_kode;                  /* en algún momento se sumó el micro del Kode al audio del Mac */
     bool     con_fecha;                 /* había reloj al empezar */
     uint16_t anio;
     uint8_t  mes, dia, hora, min, seg;

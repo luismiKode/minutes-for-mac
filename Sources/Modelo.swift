@@ -89,7 +89,7 @@ final class Modelo: ObservableObject {
 
     private func pasarAjustes() {
         let p = Ajustes.permisos(hecho: hecho, quiereMicro: conMicro, micro: micPermiso)
-        motor.poner(Ajustes(conMicro: p.conMicro, microUid: micUid, escuchar: escuchar, kode: kode, biblioteca: hecho && bajar && !biblioteca.isEmpty ? URL(fileURLWithPath: biblioteca, isDirectory: true) : nil, catalogar: catalogar, permitido: p.permitido))
+        motor.poner(Ajustes(conMicro: p.conMicro, quiereMicro: conMicro, microUid: micUid, escuchar: escuchar, kode: kode, biblioteca: hecho && bajar && !biblioteca.isEmpty ? URL(fileURLWithPath: biblioteca, isDirectory: true) : nil, catalogar: catalogar, permitido: p.permitido))
         let datos = copia ? carpeta : nil
         motor.carpetaCopia = { datos.flatMap { Modelo.abrirCopia($0) } }
     }
@@ -249,7 +249,9 @@ final class Modelo: ObservableObject {
     /// Grabando, qué entra.
     var entra: String? {
         switch estado.grabando {
-        case .conMac: return estado.conMicro ? "This Mac’s sound and your mic" : "This Mac’s sound"
+        case .conMac:
+            if estado.vozKode { return "This Mac’s sound and your voice from the Kode" }
+            return estado.conMicro ? "This Mac’s sound and your mic" : "This Mac’s sound"
         case .conMicro: return "Only the Kode’s mic is on"
         case .no, .abriendo, .cerrando: return nil
         }

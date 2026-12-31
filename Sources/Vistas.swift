@@ -50,7 +50,7 @@ struct Panel: View {
     var body: some View {
         VStack(spacing: 0) {
             Escena(mac: enMac, reunion: enMac ? m.estado.reunion : 0, tu: llevaMicro ? m.estado.tu : 0, ms: grabando ? m.estado.ms : nil,
-                   anda: grabando && m.panelALaVista, etiquetas: enMac, conTu: enMac ? m.estado.conMicro : m.conMicro && !m.sinMic)
+                   anda: grabando && m.panelALaVista, etiquetas: enMac, conTu: enMac ? m.estado.conMicro : m.conMicro && !m.sinMic && !m.estado.vozKode)
             VStack(spacing: 10) {
                 if m.pideAviso { recordatorio } else { principal }
             }
@@ -74,7 +74,7 @@ struct Panel: View {
     private var llevaMicro: Bool { enMac && m.estado.conMicro }
     /// Se quiere el micro y lo que se graba, o se grabaría ahora, va sin él.
     private var faltaMicro: Bool {
-        guard m.hecho, m.conMicro else { return false }
+        guard m.hecho, m.conMicro, !m.estado.vozKode else { return false }
         switch m.estado.grabando {
         case .no: return m.sinMic
         case .conMac, .cerrando: return !m.estado.conMicro
@@ -87,6 +87,7 @@ struct Panel: View {
         Text(m.frase.texto).font(Ola.letra(19, fuerte: true)).foregroundStyle(Ola.crema).multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
         if let t = m.entra { etiqueta(t, 13) }
+        if enMac && m.estado.vozKode { Text("Keep your Kode close to you").font(.callout).modifier(Tarjeta()) }
         if m.hecho && !m.audioOk && m.estado.grabando == .no && m.escuchar { sonidoSinPoner }
         if m.estado.kodes.count > 1 && m.estado.grabando == .no {
             Picker("Kode", selection: Binding(get: { m.kode ?? "" }, set: { m.kode = $0.isEmpty ? nil : $0 })) {
@@ -206,9 +207,10 @@ struct VistaAjustes: View {
                 }
                 if m.conMicro {
                     Picker("Microphone", selection: Binding(get: { m.micUid ?? "" }, set: { m.micUid = $0.isEmpty ? nil : $0 })) {
-                        Text("Same as this Mac (\(m.nombreMic))").tag("")
+                        Text("Automatic").tag("")
                         ForEach(m.entradas) { Text($0.nombre).tag($0.id) }
                     }
+                    segunda("This Mac’s mic. With headphones on, your voice comes from the Kode’s mic.")
                 }
                 Toggle(isOn: $m.escuchar) {
                     Text("Use this Mac’s audio when I record on my Kode")

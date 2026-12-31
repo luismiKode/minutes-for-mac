@@ -116,6 +116,8 @@ enum Laminas {
         panel("26-mic-next-recording", modelo { $0.grabando = .conMac; $0.ms = 754_000; $0.reunion = 0.72; $0.conMicro = false })
         panel("27-kode-mic-not-set-up", modelo({ $0.hecho = false }) { $0.grabando = .conMicro; $0.ms = 41_000; $0.aviso = .faltaPermiso })
         panel("28-kode-mic-stopped", modelo { $0.grabando = .conMicro; $0.ms = 41_000; $0.aviso = .sigueEnKode })
+        panel("29-kode-voice", modelo { $0.grabando = .conMac; $0.ms = 754_000; $0.reunion = 0.72; $0.conMicro = false; $0.vozKode = true })
+        panel("30-kode-voice-ready", modelo({ $0.micPermiso = .no }) { $0.vozKode = true })
         panel("15-busy-and-recordings", modelo({ $0.biblioteca = carpeta; $0.recuerda = true }) { $0.grabando = .conMac; $0.ms = 61_000; $0.reunion = 0.4; $0.tu = 0.2 })
         panel("16-recordings", modelo({ $0.biblioteca = carpeta }) { $0.catalogando = true })
         panel("17-no-space", modelo { $0.sinSitio = true })

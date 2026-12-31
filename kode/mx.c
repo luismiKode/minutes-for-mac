@@ -30,6 +30,7 @@ static unsigned    l_deuda;         /* líneas tiradas con el anillo lleno: se r
 
 static atomic_bool l_crudo;
 static atomic_bool l_aqui, l_se_va;
+static atomic_bool l_voz;
 static atomic_uint l_saludos;
 static atomic_int  l_fase;
 static atomic_uint l_fase_ms;
@@ -111,6 +112,7 @@ void mx_abrir(void) { abrir(false); }
 
 void mx_cerrar(const char * const motivo)
 {
+    atomic_store(&l_voz, false);
     atomic_store(&l_motivo, motivo);
     atomic_store(&l_abierto, false);
 }
@@ -129,6 +131,7 @@ bool mx_abierto(void)  { return atomic_load(&l_abierto); }
 bool mx_presente(void) { return atomic_load(&l_aqui); }
 uint32_t mx_saludos(void) { return atomic_load(&l_saludos); }
 bool mx_se_va(void)    { return atomic_load(&l_se_va); }
+bool mx_voz(void)      { return atomic_load(&l_voz); }
 void mx_ms(const uint32_t ms) { atomic_store(&l_fase_ms, (unsigned)ms); }
 void mx_llamar(void)   { decir_txt("#mx call\n"); }
 void mx_sesion_nueva(void) { atomic_store(&l_fin, false); atomic_store(&l_se_va, false); }
@@ -138,6 +141,14 @@ void mx_fase(const mx_fase_t f, const uint32_t ms)
     const int antes = atomic_exchange(&l_fase, (int)f);
     atomic_store(&l_fase_ms, (unsigned)ms);
     if (antes != (int)f) { decir_fase(); }
+}
+
+void mx_aqui(void)
+{
+    atomic_store(&l_aqui, true);
+    atomic_fetch_add(&l_saludos, 1U);
+    decir_txt("#mx can voice\n");   /* en línea aparte: las de siempre no cambian, las apps de antes no la miran */
+    decir_fase();
 }
 
 static void decir_fin(void)
@@ -233,6 +244,7 @@ void mx_raw_armar(const bool empezar, const uint32_t ahora)
 
     l_tr_n = 0U; l_tr_lista = false; l_raw_acks = 0U; l_raw_t = ahora;
     l_raw_pide = empezar;
+    atomic_store(&l_voz, false);
     l_raw = RAW_ESPERA;
     (void)snprintf(txt, sizeof txt, "#mx ready win=%u\n", (unsigned)MX_VENTANA);
     decir_txt(txt);
@@ -248,6 +260,10 @@ static bool trama(void)
     char          txt[32];
 
     if (l_raw == RAW_VACIA) {
+        return true;
+    }
+    if ((tipo == 4U) || (tipo == 5U)) {   /* solo apuntan la bandera: ni secuencia, ni ack, ni cambian lo que se espera */
+        atomic_store(&l_voz, tipo == 4U);
         return true;
     }
     if (tipo != 1U) {
@@ -300,7 +316,7 @@ static size_t meta_trama(void)
         return RAW_CAB;
     }
     const size_t lon = (size_t)l_tr[4] | ((size_t)l_tr[5] << 8);
-    const bool   ok  = ((l_tr[2] == 1U) && (lon > 0U) && (lon <= MX_TRAMA) && ((lon & 1U) == 0U)) || (((l_tr[2] == 2U) || (l_tr[2] == 3U)) && (lon == 0U));
+    const bool   ok  = ((l_tr[2] == 1U) && (lon > 0U) && (lon <= MX_TRAMA) && ((lon & 1U) == 0U)) || ((l_tr[2] >= 2U) && (l_tr[2] <= 5U) && (lon == 0U));
     return ok ? (RAW_CAB + lon + 2U) : 0U;
 }
 
@@ -417,9 +433,7 @@ static kode_status_t fn_pcm(const kode_value_t * const arg)
 static kode_status_t fn_aqui(const kode_value_t * const arg)
 {
     (void)arg;
-    atomic_store(&l_aqui, true);
-    atomic_fetch_add(&l_saludos, 1U);
-    decir_fase();
+    mx_aqui();
     return KODE_OK;
 }
 
